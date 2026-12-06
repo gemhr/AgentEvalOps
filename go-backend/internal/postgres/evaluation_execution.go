@@ -14,9 +14,10 @@ import (
 )
 
 type Evaluation struct {
-	Pool         *pgxpool.Pool
-	Capabilities ev.EvaluatorExecutionCapability
-	MaxLease     time.Duration
+	Pool          *pgxpool.Pool
+	Capabilities  ev.EvaluatorExecutionCapability
+	MaxLease      time.Duration
+	WorkspaceOnly bool
 }
 
 var _ ev.Persistence = Evaluation{}

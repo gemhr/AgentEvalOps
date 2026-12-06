@@ -122,6 +122,7 @@ func API(ctx context.Context, config httpapi.Config, controlledDev, fixtureOnly 
 		return nil, nil, fmt.Errorf("CAPABILITY_CONFIG_REJECTED")
 	}
 	s := httpapi.Server{Pool: pool, Identity: ident, Config: config, Epoch: epoch, Kernel: k, SupportsEvaluator: supported, CIBusinessTarget: businessTarget, FeatureImpactTarget: featureTarget, BasebandTarget: basebandTarget, Log: log}
+	s.WorkspaceKey = []byte(os.Getenv("PRODUCT_WORKSPACE_SIGNING_KEY"))
 	if controlledDev {
 		s.Dev = &identity.DevAuth{Environment: environment, PrincipalID: os.Getenv("PRODUCT_DEV_PRINCIPAL_ID"), OrganizationID: os.Getenv("PRODUCT_DEV_ORGANIZATION_ID"), Password: os.Getenv("PRODUCT_DEV_PASSWORD"), SigningKey: []byte(os.Getenv("PRODUCT_DEV_SIGNING_KEY")), Lifetime: 15 * time.Minute}
 		log.Warn("CONTROLLED_DEV_AUTH", "environment", environment)

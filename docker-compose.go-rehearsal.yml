@@ -35,7 +35,8 @@ services:
     environment:
       DATABASE_URL: ${REHEARSAL_API_DATABASE_URL:?restricted API role required}
       PRODUCT_API_PEPPER: ${PRODUCT_API_PEPPER:?required}
-      PRODUCT_API_CORS_ORIGINS: ${PUBLIC_FRONTEND_ORIGIN:?required}
+      PRODUCT_API_CORS_ORIGINS: ${PUBLIC_FRONTEND_ORIGIN:-}
+      PRODUCT_WORKSPACE_SIGNING_KEY: ${PRODUCT_WORKSPACE_SIGNING_KEY:-}
       APP_ENV: ${APP_ENV:-production}
       DB_POOL_MAX_CONNS: "24"
       DB_POOL_MIN_CONNS: "0"
@@ -58,6 +59,8 @@ services:
     environment:
       DATABASE_URL: ${REHEARSAL_WORKER_DATABASE_URL:?restricted Worker role required}
       LOCALAGENT_TARGET_CONFIG: ${LOCALAGENT_TARGET_CONFIG:?inline JSON required}
+      LOCALAGENT_WORKSPACE_ENABLED: ${LOCALAGENT_WORKSPACE_ENABLED:-0}
+      LOCAL_AGENT_WORKSPACE_EVALUATION_WORKER_KEY: ${LOCAL_AGENT_WORKSPACE_EVALUATION_WORKER_KEY:-}
       APP_ENV: production
       DB_POOL_MAX_CONNS: "24"
       WORKER_ONLINE_CONCURRENCY: "2"
@@ -65,11 +68,12 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
   frontend:
+    profiles: ["legacy-ui"]
     build:
       context: ./frontend
       target: runner
       args:
-        NEXT_PUBLIC_GO_PRODUCT_API_URL: ${PUBLIC_GO_API_ORIGIN:?browser reachable Go origin required}
+        NEXT_PUBLIC_GO_PRODUCT_API_URL: ${PUBLIC_GO_API_ORIGIN:-http://127.0.0.1:8081}
         NEXT_PUBLIC_AUTH_ENABLED: "false"
     ports: ["127.0.0.1:3000:3000"]
     depends_on: [api]

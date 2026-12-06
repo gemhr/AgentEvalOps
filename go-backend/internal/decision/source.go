@@ -50,6 +50,20 @@ func Offline(ref SourceRef, states []ev.RunState) (Source, error) {
 		dims["target_kind"] = state.Run.Snapshot.Target.Kind
 		dims["target_version"] = state.Run.Snapshot.Target.Version
 		dims["target_config"] = state.Run.Snapshot.Target.Config.Digest()
+		if state.Run.Snapshot.Target.Kind == "WORKSPACE_AGENTCORE" && state.Run.Snapshot.Target.Version == "workspace-agentcore.v1" {
+			var config map[string]asset.JSON
+			var runtimeRevision string
+			if state.Run.Snapshot.Target.Config.Decode(&config) != nil || config["runtime_revision"].Decode(&runtimeRevision) != nil || runtimeRevision == "" {
+				s.Reasons = append(s.Reasons, "WORKSPACE_RUNTIME_REVISION_MISSING")
+			} else {
+				// 授权和 Agent 修订每次接纳独立。可比性仍要求 Native 配置完全一致。
+				dims["target_config"] = runtimeRevision
+				var binding string
+				if config["runtime_binding"].Decode(&binding) == nil && binding != "" {
+					dims["target_config"] += ":" + binding
+				}
+			}
+		}
 		// 执行 materialization 版本单独比较；复用原 Subject/transport 的 Gate proof。
 		if state.Run.Snapshot.Target.ID == "localagent-ci-triage-http" {
 			var cfg map[string]asset.JSON

@@ -52,6 +52,9 @@ func (s *Server) OpenAPI() map[string]any {
 			}
 		}
 		op := map[string]any{"operationId": strings.ReplaceAll(r.Method+r.Path, "/", "_"), "x-capability": r.Capability, "security": []any{map[string]any{"ApiKey": []string{}}, map[string]any{"Bearer": []string{}}}, "responses": responses, "parameters": parameters}
+		if len(s.WorkspaceKey) != 0 && (identity.WorkspaceClaims{Method: r.Method, Manage: true}).Allows(r.Capability) {
+			op["security"] = append(op["security"].([]any), map[string]any{"WorkspaceDelegation": []string{}})
+		}
 		if r.Input != nil {
 			input := schema(r.Input, 0)
 			if strings.HasSuffix(r.Path, "/trace-envelopes") {
@@ -77,7 +80,11 @@ func (s *Server) OpenAPI() map[string]any {
 		}
 		paths[path] = map[string]any{method: op}
 	}
-	return map[string]any{"openapi": "3.1.0", "info": map[string]string{"title": "AgentEvalOps Product API", "version": "1.0.0"}, "paths": paths, "components": map[string]any{"securitySchemes": map[string]any{"ApiKey": map[string]string{"type": "apiKey", "in": "header", "name": "X-API-Key"}, "Bearer": map[string]string{"type": "http", "scheme": "bearer"}}}}
+	schemes := map[string]any{"ApiKey": map[string]string{"type": "apiKey", "in": "header", "name": "X-API-Key"}, "Bearer": map[string]string{"type": "http", "scheme": "bearer"}}
+	if len(s.WorkspaceKey) != 0 {
+		schemes["WorkspaceDelegation"] = map[string]string{"type": "apiKey", "in": "header", "name": "Authorization", "description": "仅供已配置的 AgentCore 服务签发的 AgentCore 请求凭据"}
+	}
+	return map[string]any{"openapi": "3.1.0", "info": map[string]string{"title": "AgentEvalOps Product API", "version": "1.0.0"}, "paths": paths, "components": map[string]any{"securitySchemes": schemes}}
 }
 func schema(t reflect.Type, depth int) any {
 	return typedSchema(t, depth, false)

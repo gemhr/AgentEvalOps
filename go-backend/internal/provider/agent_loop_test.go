@@ -44,7 +44,11 @@ func TestAgentLoopPythonProducerStrictTarget(t *testing.T) {
 	if strict(raw, &wire) != nil {
 		t.Fatal("wire")
 	}
-	correlation := agentquality.LoopCorrelation{"22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333"}
+	correlation := agentquality.LoopCorrelation{
+		EvaluationRunID: "22222222-2222-4222-8222-222222222222",
+		AttemptID:       "11111111-1111-4111-8111-111111111111",
+		RequestID:       "33333333-3333-4333-8333-333333333333",
+	}
 	evidence, e := agentquality.DecodeLoopEvidence(wire.Loop, correlation.AttemptID, correlation)
 	if e != nil {
 		t.Fatal(e)

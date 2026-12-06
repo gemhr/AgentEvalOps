@@ -43,6 +43,7 @@ type Server struct {
 	Identity            postgres.ProductIdentity
 	Bearer              identity.BearerProvider
 	Dev                 *identity.DevAuth
+	WorkspaceKey        []byte
 	Config              Config
 	Log                 *slog.Logger
 	Epoch               int64
@@ -95,6 +96,9 @@ func New(s Server) (*Server, error) {
 			return nil, asset.ErrInvalid
 		}
 		s.Bearer = *s.Dev
+	}
+	if len(s.WorkspaceKey) != 0 && len(s.WorkspaceKey) < 32 {
+		return nil, asset.ErrInvalid
 	}
 	if s.Log == nil {
 		s.Log = slog.Default()
@@ -164,7 +168,7 @@ func (s *Server) serve(w http.ResponseWriter, h *http.Request, e route) {
 	defer cancel()
 	h = h.WithContext(ctx)
 	fail := func(err error) { var code string; status, code = mapError(err); writeError(w, status, code, id) }
-	p, err := s.Authenticate(ctx, h)
+	p, delegation, err := s.authenticateProject(ctx, h, project, e.Capability)
 	if err != nil {
 		s.Log.Info("auth_failed", "request_id", id)
 		fail(err)
@@ -206,6 +210,10 @@ func (s *Server) serve(w http.ResponseWriter, h *http.Request, e route) {
 		if err != nil {
 			status = 413
 			writeError(w, status, "INVALID_ARGUMENT", id)
+			return
+		}
+		if delegation != nil && !delegation.MatchesWrite(raw, h.Header.Get("Idempotency-Key")) {
+			fail(identity.ErrUnauthenticated)
 			return
 		}
 		if len(raw) == 0 {
@@ -307,6 +315,37 @@ func (s *Server) serve(w http.ResponseWriter, h *http.Request, e route) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
+}
+
+func (s *Server) authenticateProject(ctx context.Context, h *http.Request, project string, capability identity.Capability) (identity.Principal, *identity.WorkspaceClaims, error) {
+	auth := h.Header.Get("Authorization")
+	token, delegated := strings.CutPrefix(auth, identity.WorkspaceScheme)
+	if !delegated {
+		p, err := s.Authenticate(ctx, h)
+		return p, nil, err
+	}
+	claims, err := identity.VerifyWorkspace(s.WorkspaceKey, token, h.Method, h.URL.RequestURI(), time.Now())
+	if err != nil || h.Header.Get("X-API-Key") != "" {
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
+	}
+	if claims.Project != project {
+		return identity.Principal{}, nil, asset.ErrNotFound
+	}
+	if !claims.Allows(capability) {
+		return identity.Principal{}, nil, asset.ErrForbidden
+	}
+	s.Log.Info("workspace_delegation", "request_id", requestID(h), "principal_id", claims.User,
+		"tenant_id", claims.Tenant, "space_id", claims.Space, "organization_id", claims.Organization,
+		"project_id", claims.Project, "agentcore_request_id", workspaceRequestID(h))
+	return claims.Principal(), &claims, nil
+}
+
+func workspaceRequestID(h *http.Request) string {
+	id := h.Header.Get("X-Request-ID")
+	if asset.ValidID(id) {
+		return id
+	}
+	return ""
 }
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

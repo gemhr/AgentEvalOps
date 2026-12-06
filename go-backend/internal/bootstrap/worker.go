@@ -27,6 +27,13 @@ func Worker(ctx context.Context, url string, config worker.Config, fixtureOnly b
 		return nil, nil, err
 	}
 	adaptiveEnabled := os.Getenv("LOCALAGENT_ADAPTIVE_ENABLED") == "1"
+	workspaceEnabled := os.Getenv("LOCALAGENT_WORKSPACE_ENABLED") == "1"
+	if workspaceEnabled && (fixtureOnly || adaptiveEnabled || os.Getenv("BASEBAND_ENABLED") == "1" ||
+		os.Getenv("FEATURE_IMPACT_ENABLED") == "1" || os.Getenv("CI_BUSINESS_QUALITY_ENABLED") == "1" ||
+		os.Getenv("LOCALAGENT_CI_SYNTHETIC_ENABLED") == "1" || os.Getenv("LOCALAGENT_LOOP_ENABLED") == "1" ||
+		os.Getenv("LOCALAGENT_AGENT_QUALITY_ENABLED") == "1" || os.Getenv("LOCALAGENT_STAGE13_ENABLED") == "1") {
+		return nil, nil, fmt.Errorf("LOCALAGENT_TARGET_SELECTION_CONFLICT")
+	}
 	if adaptiveEnabled && (fixtureOnly || os.Getenv("FEATURE_IMPACT_ENABLED") == "1" || os.Getenv("CI_BUSINESS_QUALITY_ENABLED") == "1" || os.Getenv("LOCALAGENT_CI_SYNTHETIC_ENABLED") == "1" || os.Getenv("LOCALAGENT_LOOP_ENABLED") == "1" || os.Getenv("LOCALAGENT_AGENT_QUALITY_ENABLED") == "1" || os.Getenv("LOCALAGENT_STAGE13_ENABLED") == "1") {
 		return nil, nil, fmt.Errorf("LOCALAGENT_TARGET_SELECTION_CONFLICT")
 	}
@@ -56,7 +63,7 @@ func Worker(ctx context.Context, url string, config worker.Config, fixtureOnly b
 	if err != nil {
 		return nil, nil, fmt.Errorf("数据库连接配置失败")
 	}
-	k := postgres.Evaluation{Pool: pool}
+	k := postgres.Evaluation{Pool: pool, WorkspaceOnly: workspaceEnabled}
 	schema := WorkerSchema
 	if os.Getenv("BASEBAND_ENABLED") == "1" || os.Getenv("CI_BUSINESS_QUALITY_ENABLED") == "1" || os.Getenv("FEATURE_IMPACT_ENABLED") == "1" {
 		schema = cigovernance.Schema
@@ -211,6 +218,10 @@ func Worker(ctx context.Context, url string, config worker.Config, fixtureOnly b
 					stage13Target.ReserveExecution = k.ReserveStage13Execution
 				}
 				local, target = stage13Target, stage13Target
+			} else if workspaceEnabled {
+				var workspaceTarget *provider.WorkspaceTarget
+				workspaceTarget, e = provider.NewWorkspaceTarget(targetConfig)
+				local, target = workspaceTarget, workspaceTarget
 			} else {
 				var legacy *provider.LocalAgentHttpExecutionTarget
 				legacy, e = provider.NewLocalAgentHttpExecutionTarget(targetConfig, log)

@@ -5,6 +5,7 @@ import (
 	ev "agentevalops/go-backend/internal/evaluation"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -29,6 +30,10 @@ func (k Evaluation) ReadRunState(ctx context.Context, scope asset.Scope, id stri
 	s := ev.Scope{Scope: scope}
 	r, e := getRun(ctx, tx, s, id, false)
 	if e != nil {
+		var stopped commandStop
+		if errors.As(e, &stopped) && stopped.reply.Code == ev.NotFound {
+			return ev.RunState{}, asset.ErrNotFound
+		}
 		return ev.RunState{}, e
 	}
 	attempts, works, e := attemptsAndWorks(ctx, tx, s, id)

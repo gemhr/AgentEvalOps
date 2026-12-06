@@ -223,21 +223,21 @@ func (k Evaluation) Candidates(ctx context.Context, kind CandidateKind, after Ev
 		if kind == ExpiredExecution {
 			pred = "a.status IN ('CLAIMED','RUNNING') AND a.lease_expires_at<=clock_timestamp()"
 		}
-		sql = "SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE r.contract_version IS NOT NULL AND r.status IN ('PENDING','RUNNING') AND " + pred + " AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3"
+		sql = "SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND r.contract_version IS NOT NULL AND r.status IN ('PENDING','RUNNING') AND " + pred + " AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3"
 	case PendingEvaluator, ExpiredEvaluator:
 		pred := "w.status='PENDING' AND w.next_available_at<=clock_timestamp()"
 		if kind == ExpiredEvaluator {
 			pred = "w.status='CLAIMED' AND w.lease_expires_at<=clock_timestamp()"
 		}
-		sql = "SELECT w.project_id::text,w.run_id::text,w.attempt_id::text,w.id::text,w.created_at,w.id::text FROM evaluation_evaluator_works w JOIN evaluation_runs r ON r.project_id=w.project_id AND r.id=w.run_id WHERE r.status='RUNNING' AND " + pred + " AND (w.created_at,w.id)>($1,$2::uuid) ORDER BY w.created_at,w.id LIMIT $3"
+		sql = "SELECT w.project_id::text,w.run_id::text,w.attempt_id::text,w.id::text,w.created_at,w.id::text FROM evaluation_evaluator_works w JOIN evaluation_runs r ON r.project_id=w.project_id AND r.id=w.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND r.status='RUNNING' AND " + pred + " AND (w.created_at,w.id)>($1,$2::uuid) ORDER BY w.created_at,w.id LIMIT $3"
 	case RunningRun:
-		sql = "SELECT project_id::text,id::text,''::text,''::text,created_at,id::text FROM evaluation_runs WHERE contract_version IS NOT NULL AND status='RUNNING' AND (created_at,id)>($1,$2::uuid) ORDER BY created_at,id LIMIT $3"
+		sql = "SELECT project_id::text,id::text,''::text,''::text,created_at,id::text FROM evaluation_runs r WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND contract_version IS NOT NULL AND status='RUNNING' AND (created_at,id)>($1,$2::uuid) ORDER BY created_at,id LIMIT $3"
 	case MissingEvaluatorSlots:
-		sql = `SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE a.execution_outcome_kind='SUCCESS' AND EXISTS(SELECT 1 FROM jsonb_array_elements(r.kernel_snapshot->'Input'->'evaluator_specs') spec WHERE NOT EXISTS(SELECT 1 FROM evaluation_evaluator_works w WHERE w.project_id=a.project_id AND w.run_id=a.run_id AND w.attempt_id=a.id AND w.evaluator_id=spec->'identity'->'ref'->>'entity_id' AND w.evaluator_version=spec->'identity'->'ref'->>'version')) AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3`
+		sql = `SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND a.execution_outcome_kind='SUCCESS' AND EXISTS(SELECT 1 FROM jsonb_array_elements(r.kernel_snapshot->'Input'->'evaluator_specs') spec WHERE NOT EXISTS(SELECT 1 FROM evaluation_evaluator_works w WHERE w.project_id=a.project_id AND w.run_id=a.run_id AND w.attempt_id=a.id AND w.evaluator_id=spec->'identity'->'ref'->>'entity_id' AND w.evaluator_version=spec->'identity'->'ref'->>'version')) AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3`
 	default:
 		return nil, asset.ErrInvalid
 	}
-	rows, e := k.Pool.Query(ctx, sql, after.CreatedAt, after.ID, limit)
+	rows, e := k.Pool.Query(ctx, sql, after.CreatedAt, after.ID, limit, k.WorkspaceOnly)
 	if e != nil {
 		return nil, e
 	}

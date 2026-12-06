@@ -7,6 +7,7 @@ import (
 	ev "agentevalops/go-backend/internal/evaluation"
 	"agentevalops/go-backend/internal/experiment"
 	"agentevalops/go-backend/internal/identity"
+	"agentevalops/go-backend/internal/provider"
 
 	ob "agentevalops/go-backend/internal/observation"
 	"agentevalops/go-backend/internal/postgres"
@@ -52,6 +53,19 @@ type runRequest struct {
 }
 
 func (r *request) runCommand(d runRequest) (ev.CreateRun, error) {
+	if d.Target.Kind == provider.WorkspaceTargetKind {
+		var frozen map[string]asset.JSON
+		var project, user string
+		var dataset asset.Ref
+		if r.Access.Principal.AuthMethod != "AGENTCORE_WORKSPACE" || d.Target.ID != provider.WorkspaceTargetID ||
+			d.Target.Version != provider.WorkspaceTargetVersion || d.Target.Config.Decode(&frozen) != nil ||
+			frozen["project"].Decode(&project) != nil || project != r.scope().ProjectID ||
+			frozen["user"].Decode(&user) != nil || user != r.scope().Principal ||
+			frozen["dataset"].Decode(&dataset) != nil || d.Dataset == nil || dataset != *d.Dataset ||
+			d.Suite != nil || len(d.Cases) != 0 || r.HTTP.URL.Path != "/api/v1/projects/"+project+"/runs" {
+			return ev.CreateRun{}, asset.ErrForbidden
+		}
+	}
 	snapshot, e := (ev.Builder{Assets: r.server.assets()}).BuildRunSnapshot(r.ctx(), r.scope(), ev.BuildRunSnapshot{Suite: d.Suite, Dataset: d.Dataset, SelectedCases: d.Cases, Evaluators: d.Evaluators})
 	if e != nil {
 		return ev.CreateRun{}, e
@@ -161,7 +175,11 @@ func (s *Server) productRoutes() {
 		}
 		var p postgres.ProductProject
 		e = s.Pool.QueryRow(r.ctx(), `SELECT id::text,org_id::text,name,created_at FROM projects WHERE id=$1 AND org_id=$2`, r.scope().ProjectID, r.scope().OrganizationID).Scan(&p.ID, &p.OrganizationID, &p.Name, &p.CreatedAt)
-		return map[string]any{"id": p.ID, "organization_id": p.OrganizationID, "name": p.Name, "created_at": p.CreatedAt, "analytics": v}, e
+		out := map[string]any{"id": p.ID, "organization_id": p.OrganizationID, "name": p.Name, "created_at": p.CreatedAt, "analytics": v}
+		if r.Access.Principal.AuthMethod == "AGENTCORE_WORKSPACE" {
+			out["capabilities"] = r.Access.Principal.Capabilities
+		}
+		return out, e
 	})
 	s.add("POST", "/api-keys", identity.ManageAPIKey, true, credentialRequest{}, func(r *request) (any, error) {
 		var d credentialRequest

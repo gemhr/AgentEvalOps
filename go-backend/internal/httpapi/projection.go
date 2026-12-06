@@ -73,13 +73,37 @@ func resultProjection(v ev.EvaluationResult) resultResponse {
 }
 
 type attemptResponse struct {
-	ID      string         `json:"id"`
-	CaseID  string         `json:"case_id"`
-	Version string         `json:"case_version"`
-	Number  int            `json:"attempt_no"`
-	State   string         `json:"state"`
-	Outcome ev.OutcomeKind `json:"execution_outcome"`
+	ID                string                      `json:"id"`
+	CaseID            string                      `json:"case_id"`
+	Version           string                      `json:"case_version"`
+	Number            int                         `json:"attempt_no"`
+	State             string                      `json:"state"`
+	Outcome           ev.OutcomeKind              `json:"execution_outcome"`
+	WorkspaceEvidence *workspaceExecutionEvidence `json:"workspace_evidence,omitempty"`
+	WorkspaceError    string                      `json:"workspace_error,omitempty"`
 }
+
+type workspaceExecutionEvidence struct {
+	AgentRun        string     `json:"agentcore_run_id"`
+	WorkflowRun     string     `json:"workflow_run_id"`
+	Trace           string     `json:"trace_id"`
+	ArtifactDigest  string     `json:"artifact_digest"`
+	RuntimeRevision string     `json:"runtime_revision"`
+	Models          asset.JSON `json:"models"`
+}
+
+func workspaceEvidence(a ev.Attempt) *workspaceExecutionEvidence {
+	for _, binding := range a.Metadata.Observation.Evidence {
+		if binding.Schema == "workspace-execution-evidence.v1" && binding.Availability == "AVAILABLE" {
+			var value workspaceExecutionEvidence
+			if binding.Body.Decode(&value) == nil && asset.ValidID(value.AgentRun) {
+				return &value
+			}
+		}
+	}
+	return nil
+}
+
 type runResponse struct {
 	ID        string                                                     `json:"id"`
 	ProjectID string                                                     `json:"project_id"`
@@ -95,7 +119,15 @@ func runProjection(state ev.RunState) runResponse {
 	latest, _ := ev.Latest(state.Attempts)
 	selected := map[string]bool{}
 	for _, a := range state.Attempts {
-		out.Attempts = append(out.Attempts, attemptResponse{a.ID, a.CaseID, a.CaseVersion, a.Number, a.Status, a.Outcome})
+		observed := a.Metadata.Observation
+		workspaceError := ""
+		if observed.Source == "WORKSPACE_AGENTCORE" {
+			workspaceError = observed.ErrorCategory
+		}
+		out.Attempts = append(out.Attempts, attemptResponse{
+			ID: a.ID, CaseID: a.CaseID, Version: a.CaseVersion, Number: a.Number, State: a.Status, Outcome: a.Outcome,
+			WorkspaceEvidence: workspaceEvidence(a), WorkspaceError: workspaceError,
+		})
 	}
 	for _, a := range latest {
 		selected[a.ID] = true

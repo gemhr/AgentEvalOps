@@ -40,6 +40,10 @@
 ## What is PandaProbe?
 PandaProbe is an open source agent engineering platform. It helps teams collaboratively trace, evaluate, monitor, and debug AI agents. You can use PandaProbe cloud or self host the service.
 
+### AgentCore integrated Workspace
+
+The official user interface for the integrated Workspace is AgentCore Web. Start the Go API and Go Worker using the instructions in AgentCore's `docs/runtime/workspace_deployment.md`. The standalone Next.js frontend remains available for legacy development and operator-only workflows through the Compose `legacy-ui` profile.
+
 ## Documentation
 
 Visit our client library documentation for quickstart and explore advance <a href="https://docs.pandaprobe.com/tracing/integrations/overview" target="_blank">integrations</a>.

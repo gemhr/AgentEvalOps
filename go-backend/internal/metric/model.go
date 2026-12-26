@@ -150,7 +150,7 @@ func (e EvaluatorDefinition) Validate() error {
 	if e.Kind == Deterministic && e.Budget.MaxProviderCalls != 0 {
 		return asset.ErrInvalid
 	}
-	if e.Kind == LLMJudge && (e.Model == nil || !asset.Text(e.Model.Provider) || !asset.Text(e.Model.Model) || !asset.Text(e.Model.Revision) || e.PromptRef == nil || e.PromptRef.Validate() != nil || e.Budget.MaxProviderCalls == 0) {
+	if e.Kind == LLMJudge && (e.Model == nil || !asset.Text(e.Model.Provider) || !asset.Text(e.Model.Model) || e.PromptRef == nil || e.PromptRef.Validate() != nil || e.Budget.MaxProviderCalls == 0) {
 		return asset.ErrInvalid
 	}
 	seen := map[asset.Ref]bool{}

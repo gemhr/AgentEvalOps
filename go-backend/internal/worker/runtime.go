@@ -440,7 +440,10 @@ func (r *Runtime) evaluate(ctx context.Context, o *ownedTask, anchor time.Time, 
 			break
 		}
 	}
-	if work.Metadata.CompletionMode != "FINALIZE_ERROR" && !draftFound {
+	if state.Run.CancellationRequested() && !draftFound {
+		value = errorValue(work, attempt, "CANCELLED_BEFORE_EVALUATION")
+		value.Verdict = "INCONCLUSIVE"
+	} else if work.Metadata.CompletionMode != "FINALIZE_ERROR" && !draftFound {
 		command := asset.NewID()
 		if !r.command(o, anchor, func(db context.Context) (ev.Reply, error) {
 			return r.Backend.BeginEvaluatorAttempt(db, o.scope, o.identity, command, work.Evaluations+1)

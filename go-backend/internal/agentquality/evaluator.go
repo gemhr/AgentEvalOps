@@ -1,6 +1,7 @@
 package agentquality
 
 import (
+	"agentevalops/go-backend/internal/cibusiness"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -170,7 +171,7 @@ func DeterministicSupported(d metric.EvaluatorDefinition) bool {
 		return true
 	}
 	var c Config
-	return d.Validate() == nil && d.Availability != asset.Unsupported && d.Kind == metric.Deterministic && d.ImplementationRef == DeterministicImplementation && d.InputContract == InputContract && d.SchemaVersion == JudgeSchema && d.Normalization == Normalization && len(d.OutputMetrics) == 1 && d.Config.Decode(&c) == nil && oneOf(c.Metric, "task_success.v1", "answer_correctness.v1", "recall@k.v1", "mrr.v1", "ndcg.v1") && (oneOf(c.Metric, "task_success.v1", "answer_correctness.v1") || c.K > 0)
+	return d.Validate() == nil && d.Availability != asset.Unsupported && d.Kind == metric.Deterministic && d.ImplementationRef == DeterministicImplementation && d.InputContract == InputContract && d.SchemaVersion == JudgeSchema && d.Normalization == Normalization && len(d.OutputMetrics) == 1 && d.Config.Decode(&c) == nil && oneOf(c.Metric, cibusiness.ReplayMetric, "task_success.v1", "answer_correctness.v1", "recall@k.v1", "precision@k.v1", "mrr.v1", "ndcg.v1") && (oneOf(c.Metric, cibusiness.ReplayMetric, "task_success.v1", "answer_correctness.v1") || c.K > 0)
 }
 
 type DeterministicEvaluator struct{}
@@ -228,6 +229,9 @@ func (DeterministicEvaluator) Evaluate(ctx context.Context, in worker.Evaluation
 	if state != asset.Applicable {
 		return NonApplicable(in, state, cfg.Metric, "DETERMINISTIC"), nil
 	}
+	if cfg.Metric == cibusiness.ReplayMetric {
+		return scoreReplay(in), nil
+	}
 	v := BaseValue(in, "INCONCLUSIVE", "MISSING_EVIDENCE")
 	var score *float64
 	if cfg.Metric == "task_success.v1" || cfg.Metric == "answer_correctness.v1" {
@@ -242,6 +246,21 @@ func (DeterministicEvaluator) Evaluate(ctx context.Context, in worker.Evaluation
 		pass := true
 		if c.ExpectedOutput.String() != "null" {
 			pass = p.Answer.String() == c.ExpectedOutput.String()
+			var alternatives struct {
+				Answers []asset.JSON `json:"any_of_v1"`
+			}
+			if c.ExpectedOutput.Decode(&alternatives) == nil && alternatives.Answers != nil {
+				if len(alternatives.Answers) == 0 {
+					return NonApplicable(in, asset.MissingEvidence, cfg.Metric, "DETERMINISTIC"), nil
+				}
+				pass = false
+				for _, answer := range alternatives.Answers {
+					if p.Answer.String() == answer.String() {
+						pass = true
+						break
+					}
+				}
+			}
 		}
 		for _, a := range c.Assertions {
 			var spec struct {
@@ -310,6 +329,9 @@ func (DeterministicEvaluator) Evaluate(ctx context.Context, in worker.Evaluation
 		}
 		var r RAGArtifact
 		count := 0
+		if in.Attempt.Request.Target.Kind == "FIXTURE" && cfg.Metric == "precision@k.v1" && p.Answer.Decode(&r.Retrieved) == nil && r.Retrieved != nil {
+			count++
+		}
 		for _, b := range in.Attempt.Metadata.Observation.Evidence {
 			if strings.HasPrefix(b.Schema, "rag-evaluation-artifact.") {
 				count++

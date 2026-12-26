@@ -116,7 +116,7 @@ func BehaviorSupported(d metric.EvaluatorDefinition) bool {
 	return d.Validate() == nil && d.Kind == metric.Deterministic && d.Availability != asset.Unsupported &&
 		d.ImplementationRef == BehaviorImplementation && d.InputContract == BehaviorInput && d.SchemaVersion == BehaviorResult &&
 		d.Normalization == BehaviorNormalization && len(d.OutputMetrics) == 1 && d.Config.Decode(&c) == nil && c.K == 0 &&
-		oneOf(c.Metric, "agent_execution_integrity.v1", "task_success.v1")
+		oneOf(c.Metric, "agent_execution_integrity.v1", "task_success.v1", trajectoryMetric)
 }
 func BehaviorEvaluatorDefinition(output asset.Ref, name string) metric.EvaluatorDefinition {
 	config, _ := asset.Freeze(Config{Metric: name})
@@ -551,7 +551,33 @@ func evaluateBehavior(ctx context.Context, in worker.EvaluationInput) (worker.Ev
 	value := BaseValue(in, "INCONCLUSIVE", "QUALITY_EVIDENCE_MISSING")
 	var b QualityBundle
 	var o QualityObservations
+	schema := QualitySchema
 	count := 0
+	if cfg.Metric == trajectoryMetric {
+		var tools []QualityTool
+		request := in.Attempt.Request
+		if a := in.Attempt.Metadata.Observation.Artifact; request.Target.Kind == "FIXTURE" && a != nil && bound(*a, in) && a.Availability == "AVAILABLE" {
+			schema = a.Schema
+			if a.Body.Decode(&tools) != nil {
+				tools = nil
+			}
+		}
+		for _, binding := range in.Attempt.Metadata.Observation.Evidence {
+			if request.Target.Kind == "WORKSPACE_AGENTCORE" && binding.Schema == "workspace-execution-evidence.v1" && binding.Availability == "AVAILABLE" && bound(binding, in) {
+				schema = binding.Schema
+				var trace map[string]asset.JSON
+				if binding.Body.Decode(&trace) == nil && trace["tools"].Decode(&tools) != nil {
+					tools = nil
+				}
+			}
+		}
+		if tools != nil {
+			count++
+			o = QualityObservations{Coverage: "COMPLETE", Tools: tools}
+			verdict, reason := trajectory(request.Case.Case.GroundTruth, o)
+			value = BaseValue(in, verdict, reason)
+		}
+	}
 	for _, binding := range in.Attempt.Metadata.Observation.Evidence {
 		if binding.Schema != QualitySchema {
 			continue
@@ -585,6 +611,12 @@ func evaluateBehavior(ctx context.Context, in worker.EvaluationInput) (worker.Ev
 			continue
 		}
 		verdict, reason := integrityQuality(b, o)
+		if cfg.Metric == trajectoryMetric && verdict != "FAIL" && verdict != "ERROR" {
+			v, r := trajectory(in.Attempt.Request.Case.Case.GroundTruth, o)
+			if v != "PASS" || verdict == "PASS" {
+				verdict, reason = v, r
+			}
+		}
 		if cfg.Metric == "task_success.v1" {
 			c, err := ReadQualityCase(in.Attempt.Request.Case.Case.GroundTruth)
 			if err != nil {
@@ -611,6 +643,9 @@ func evaluateBehavior(ctx context.Context, in worker.EvaluationInput) (worker.Ev
 		value = BaseValue(in, "INCONCLUSIVE", "QUALITY_EVIDENCE_MISSING")
 	}
 	if oneOf(value.Verdict, "PASS", "FAIL") {
+		if cfg.Metric == trajectoryMetric {
+			value.SourceError = ""
+		}
 		score := 0.0
 		if value.Verdict == "PASS" {
 			score = 1
@@ -621,7 +656,7 @@ func evaluateBehavior(ctx context.Context, in worker.EvaluationInput) (worker.Ev
 	if value.Verdict == "INCONCLUSIVE" {
 		applicability = asset.MissingEvidence
 	}
-	provenance := map[string]any{"metric": cfg.Metric, "implementation_ref": BehaviorImplementation, "bundle_schema": QualitySchema, "attribution": value.SourceError,
+	provenance := map[string]any{"metric": cfg.Metric, "implementation_ref": BehaviorImplementation, "bundle_schema": schema, "attribution": value.Reason,
 		"applicability": applicability, "capture_profile_digest": b.ProfileDigest, "execution_manifest_digest": b.ManifestDigest}
 	if cfg.Metric == "task_success.v1" {
 		decision := TaskInconclusive

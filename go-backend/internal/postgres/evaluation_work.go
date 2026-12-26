@@ -48,7 +48,7 @@ func (k Evaluation) ClaimEvaluatorWork(ctx context.Context, s ev.Scope, o ev.Own
 		if w.Status != "PENDING" || w.ResultID != nil || w.Next.After(now) {
 			return ev.Reply{Code: ev.NotClaimed}, nil
 		}
-		if (w.Metadata.DeadlineAt != nil && !w.Metadata.DeadlineAt.After(now)) || w.Evaluations >= w.Metadata.Spec.Definition.Retry.MaxEvaluationAttempts {
+		if r.CancellationRequested() || (w.Metadata.DeadlineAt != nil && !w.Metadata.DeadlineAt.After(now)) || w.Evaluations >= w.Metadata.Spec.Definition.Retry.MaxEvaluationAttempts {
 			w.Metadata.CompletionMode = "FINALIZE_ERROR"
 		}
 		_, e = tx.Exec(ctx, "UPDATE evaluation_evaluator_works SET metadata=$4 WHERE project_id=$1 AND run_id=$2 AND id=$3", s.ProjectID, r.ID, w.ID, encode(w.Metadata))
@@ -426,7 +426,7 @@ func (k Evaluation) FinalizeEvaluationResult(ctx context.Context, s ev.Scope, c 
 			for _, call := range w.Calls {
 				if call.ID == id && call.Classification == "RESPONSE_RECEIVED" {
 					found = true
-					if c.Value.Score != nil && (call.ActualProvider != call.RequestedProvider || call.ActualModel != call.RequestedModel || !asset.Text(call.ActualRevision)) {
+					if c.Value.Score != nil && (call.ActualModel == "UNKNOWN" || call.ActualModel != call.RequestedModel) {
 						return ev.Reply{}, stop(ev.Rejected, "PROVIDER_MISMATCH")
 					}
 				}

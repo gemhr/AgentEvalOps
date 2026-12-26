@@ -17,6 +17,11 @@ func sortResults(results []resultResponse) {
 }
 
 type resultResponse struct {
+	Reason      string            `json:"reason,omitempty"`
+	Dimensions  asset.JSON        `json:"dimensions,omitempty"`
+	Model       string            `json:"judge_model,omitempty"`
+	Usage       asset.JSON        `json:"judge_usage,omitempty"`
+	Mode        string            `json:"execution_mode"`
 	ID          string            `json:"id"`
 	CaseID      string            `json:"case_id"`
 	CaseVersion string            `json:"case_version"`
@@ -55,7 +60,10 @@ func bindings(v []ev.Binding, body bool) []bindingResponse {
 }
 func resultProjection(v ev.EvaluationResult) resultResponse {
 	var p struct {
-		Task *agentquality.TaskJudgment `json:"task_success"`
+		Dimensions asset.JSON                 `json:"dimensions"`
+		Model      string                     `json:"actual_model"`
+		Usage      asset.JSON                 `json:"usage"`
+		Task       *agentquality.TaskJudgment `json:"task_success"`
 	}
 	_ = json.Unmarshal(v.Value.Provenance.Bytes(), &p)
 	if p.Task != nil && p.Task.Validate() != nil {
@@ -68,11 +76,28 @@ func resultProjection(v ev.EvaluationResult) resultResponse {
 	errorCode := ""
 	if v.Value.SourceError != "" {
 		errorCode = "SOURCE_ERROR"
+		switch v.Value.SourceError {
+		case "CANCELLED_BEFORE_EVALUATION", "UNKNOWN_PROVIDER_IDENTITY", "PROVIDER_IDENTITY_MISMATCH", "MISSING_EVIDENCE", "INVALID_JUDGE_OUTPUT", "FORBIDDEN_TOOL_OBSERVED", "BUDGET_EXHAUSTED":
+			errorCode = v.Value.SourceError
+		}
 	}
-	return resultResponse{ID: v.ID, CaseID: v.CaseID, CaseVersion: v.CaseVersion, Evaluator: asset.Ref{EntityID: v.EvaluatorID, Version: v.EvaluatorVersion}, Verdict: v.Value.Verdict, Score: v.Value.Score, TaskSuccess: task, SourceError: errorCode, Evidence: bindings(v.Value.Evidence, false)}
+	reason := ""
+	var fields map[string]asset.JSON
+	var metricName string
+	_ = v.Value.Provenance.Decode(&fields)
+	_ = fields["metric"].Decode(&metricName)
+	if metricName == "answer_correctness.v1" && p.Model != "" {
+		p.Dimensions = asset.JSON{}
+	} else if p.Model != "" || v.TargetKind == "WORKSPACE_AGENTCORE" || v.TargetKind == "FIXTURE" {
+		reason = v.Value.Reason
+	}
+	return resultResponse{Reason: reason, Dimensions: p.Dimensions, Model: p.Model, Usage: p.Usage, Mode: ev.ModeOf(v.TargetKind), ID: v.ID, CaseID: v.CaseID, CaseVersion: v.CaseVersion, Evaluator: asset.Ref{EntityID: v.EvaluatorID, Version: v.EvaluatorVersion}, Verdict: v.Value.Verdict, Score: v.Value.Score, TaskSuccess: task, SourceError: errorCode, Evidence: bindings(v.Value.Evidence, false)}
 }
 
 type attemptResponse struct {
+	Query             string                      `json:"query,omitempty"`
+	Answer            string                      `json:"answer,omitempty"`
+	Mode              string                      `json:"execution_mode"`
 	ID                string                      `json:"id"`
 	CaseID            string                      `json:"case_id"`
 	Version           string                      `json:"case_version"`
@@ -89,6 +114,7 @@ type workspaceExecutionEvidence struct {
 	Trace           string     `json:"trace_id"`
 	ArtifactDigest  string     `json:"artifact_digest"`
 	RuntimeRevision string     `json:"runtime_revision"`
+	Tools           asset.JSON `json:"tools,omitempty"`
 	Models          asset.JSON `json:"models"`
 }
 
@@ -105,16 +131,21 @@ func workspaceEvidence(a ev.Attempt) *workspaceExecutionEvidence {
 }
 
 type runResponse struct {
-	ID        string                                                     `json:"id"`
-	ProjectID string                                                     `json:"project_id"`
-	State     ev.RunStatus                                               `json:"pipeline_state"`
-	Attempts  []attemptResponse                                          `json:"attempts"`
-	Results   []resultResponse                                           `json:"results"`
-	Coverage  struct{ Expected, Completed, Missing, Unknown, Error int } `json:"coverage"`
+	Cancelling bool                                                       `json:"cancellation_requested"`
+	Mode       string                                                     `json:"execution_mode"`
+	ID         string                                                     `json:"id"`
+	ProjectID  string                                                     `json:"project_id"`
+	State      ev.RunStatus                                               `json:"pipeline_state"`
+	Attempts   []attemptResponse                                          `json:"attempts"`
+	Results    []resultResponse                                           `json:"results"`
+	Coverage   struct{ Expected, Completed, Missing, Unknown, Error int } `json:"coverage"`
 }
 
 func runProjection(state ev.RunState) runResponse {
-	out := runResponse{ID: state.Run.ID, ProjectID: state.Run.ProjectID, State: state.Run.Status, Attempts: []attemptResponse{}, Results: []resultResponse{}}
+	out := runResponse{Cancelling: state.Run.CancellationRequested(), Mode: ev.ModeOf(state.Run.Snapshot.Target.Kind), ID: state.Run.ID, ProjectID: state.Run.ProjectID, State: state.Run.Status, Attempts: []attemptResponse{}, Results: []resultResponse{}}
+	if state.Run.CancellationRequested() && state.Run.Status.Terminal() && state.Run.Status != ev.RunUnknown {
+		out.State = "CANCELLED"
+	}
 	out.Coverage.Expected = len(state.Run.Snapshot.Input.Manifest) * len(state.Run.Snapshot.Input.Evaluators)
 	latest, _ := ev.Latest(state.Attempts)
 	selected := map[string]bool{}
@@ -124,8 +155,18 @@ func runProjection(state ev.RunState) runResponse {
 		if observed.Source == "WORKSPACE_AGENTCORE" {
 			workspaceError = observed.ErrorCategory
 		}
-		out.Attempts = append(out.Attempts, attemptResponse{
-			ID: a.ID, CaseID: a.CaseID, Version: a.CaseVersion, Number: a.Number, State: a.Status, Outcome: a.Outcome,
+		var query, answer string
+		if out.Mode == "LIVE" && a.Request.Case.Case.BodyPolicy == "RETAINED" {
+			var input map[string]asset.JSON
+			if a.Request.Case.Case.Input.Decode(&input) == nil {
+				_ = input["query"].Decode(&query)
+			}
+			if observed.Artifact != nil && observed.Artifact.Availability == "AVAILABLE" {
+				_ = observed.Artifact.Body.Decode(&answer)
+			}
+		}
+		out.Attempts = append(out.Attempts, attemptResponse{Query: query, Answer: answer,
+			Mode: out.Mode, ID: a.ID, CaseID: a.CaseID, Version: a.CaseVersion, Number: a.Number, State: a.Status, Outcome: a.Outcome,
 			WorkspaceEvidence: workspaceEvidence(a), WorkspaceError: workspaceError,
 		})
 	}
@@ -139,6 +180,7 @@ func runProjection(state ev.RunState) runResponse {
 		if !selected[v.AttemptID] {
 			continue
 		}
+		v.TargetKind = state.Run.Snapshot.Target.Kind
 		out.Results = append(out.Results, resultProjection(v))
 		out.Coverage.Completed++
 		if v.Value.Verdict == "ERROR" {
@@ -150,7 +192,11 @@ func runProjection(state ev.RunState) runResponse {
 }
 func gateProjection(v decision.Receipt) any {
 	// 不序列化 Source.Units 中的完整 provider/evidence/config。
-	return map[string]any{"gate_id": v.GateID, "project_id": v.ProjectID, "comparison_version": v.Version, "decision": v.Decision, "reason_codes": v.Reasons, "comparability": v.Compatibility, "baseline": map[string]any{"ref": v.Baseline.Ref, "digest": v.Baseline.Digest}, "candidate": map[string]any{"ref": v.Candidate.Ref, "digest": v.Candidate.Digest}, "policy_ref": v.PolicyRef, "policy_digest": v.PolicyDigest, "snapshot_digest": v.SnapshotDigest, "critical_regressions": v.CriticalRegressions, "coverage": v.Coverage, "task_success": v.TaskSuccess, "metric_decisions": v.Metrics, "issues": v.Issues, "accepted_exceptions": v.Exceptions, "summary": v.Summary, "created_at": v.CreatedAt}
+	changes := []string{}
+	for _, diff := range v.Differences {
+		changes = append(changes, diff.Dimension)
+	}
+	return map[string]any{"changed_dimensions": changes, "schema_version": "quality-gate.v1", "baseline_mode": ev.ModeOf(v.Baseline.Dimensions["target_kind"]), "candidate_mode": ev.ModeOf(v.Candidate.Dimensions["target_kind"]), "gate_id": v.GateID, "project_id": v.ProjectID, "comparison_version": v.Version, "decision": v.Decision, "reason_codes": v.Reasons, "comparability": v.Compatibility, "baseline": map[string]any{"ref": v.Baseline.Ref, "digest": v.Baseline.Digest}, "candidate": map[string]any{"ref": v.Candidate.Ref, "digest": v.Candidate.Digest}, "policy_ref": v.PolicyRef, "policy_digest": v.PolicyDigest, "snapshot_digest": v.SnapshotDigest, "critical_regressions": v.CriticalRegressions, "coverage": v.Coverage, "task_success": v.TaskSuccess, "metric_decisions": v.Metrics, "issues": v.Issues, "accepted_exceptions": v.Exceptions, "summary": v.Summary, "created_at": v.CreatedAt}
 }
 
 type reviewSlotResponse struct {
@@ -201,7 +247,7 @@ func reviewProjection(v rv.ReadModel, p identity.Principal, adjudicator bool) re
 		out.Adjudications = v.Adjudications
 		out.Golden = v.Golden
 	}
-	if item.Source.Automatic != nil && (!item.Command.Policy.Protocol.Blind || show) {
+	if item.Source.Automatic != nil && item.Command.Policy.Protocol.JudgeShown && !item.Command.Policy.Protocol.Blind {
 		d := item.Source.Automatic.Decision
 		out.Automatic = &d
 	}
@@ -227,12 +273,23 @@ func draftProjection(v rv.Draft) any {
 }
 func calibrationProjection(v rv.CalibrationReport) any {
 	identities := []map[string]string{}
+	simulated, matches := 0, 0
+	errors := []map[string]string{}
 	for _, pair := range v.Pairs {
+		if len(pair.Simulated) == 2 {
+			simulated++
+			if pair.Simulated[0] == pair.Simulated[1] {
+				matches++
+			}
+		}
 		if pair.Judge != nil {
+			if pair.Golden != nil && (pair.Judge.Decision != pair.Golden.Decision.Value || pair.Judge.InvalidOutput || pair.Judge.ProviderError) {
+				errors = append(errors, map[string]string{"case_id": pair.Case.EntityID, "judge": pair.Judge.Decision, "reference": pair.Golden.Decision.Value, "category": pair.Judge.Category})
+			}
 			for _, c := range pair.Judge.Calls {
 				identities = append(identities, map[string]string{"provider": c.ActualProvider, "model": c.ActualModel, "revision": c.ActualRevision})
 			}
 		}
 	}
-	return map[string]any{"id": v.ID, "snapshot_digest": v.SnapshotDigest, "golden_set_digest": v.GoldenSetDigest, "evaluator": v.Evaluator, "dataset": v.Dataset, "schema": v.Schema, "protocol": v.Protocol, "sampling": v.Sampling, "agreement": v.Agreement, "provider_identities": identities, "requested_model": v.Definition.Model, "created_at": v.CreatedAt}
+	return map[string]any{"id": v.ID, "snapshot_digest": v.SnapshotDigest, "golden_set_digest": v.GoldenSetDigest, "evaluator": v.Evaluator, "dataset": v.Dataset, "schema": v.Schema, "protocol": v.Protocol, "sampling": v.Sampling, "agreement": v.Agreement, "simulated_pairs": simulated, "simulated_matches": matches, "error_samples": errors, "test_labels": v.TestLabels, "strata": v.Strata, "provider_identities": identities, "requested_model": v.Definition.Model, "created_at": v.CreatedAt}
 }

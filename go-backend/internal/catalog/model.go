@@ -56,6 +56,9 @@ type CaseContent struct {
 }
 
 func (c CaseContent) Validate() error {
+	if _, err := c.Sampling(); err != nil {
+		return err
+	}
 	if c.Capability == CIDiagnosisCapability {
 		if err := ValidateCIDiagnosisCase(c); err != nil {
 			return err

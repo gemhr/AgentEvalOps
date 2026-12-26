@@ -39,6 +39,16 @@ func (s *Server) responseSchema(r route) any {
 	if kind == "ci-business" || (kind == "results" && strings.HasSuffix(path, "/business-quality")) {
 		return objectSchema(nil, map[string]any{})
 	}
+	if kind == "cases" && strings.HasSuffix(path, "/summary") {
+		fields := map[string]any{"ref": fieldSchema(asset.Ref{}), "tags": fieldSchema([]string{})}
+		keys := []string{"input_digest", "risk", "source", "purpose", "category", "capability", "criticality"}
+		for _, key := range keys {
+			fields[key] = fieldSchema("")
+		}
+		summary := objectSchema(append(keys, "ref", "tags"), fields)
+		summary["additionalProperties"] = false
+		return summary
+	}
 	if kind == "datasets" && strings.HasSuffix(path, "/holdout-verification") {
 		return fieldSchema(catalog.HoldoutVerification{})
 	}

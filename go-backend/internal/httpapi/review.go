@@ -118,6 +118,9 @@ func (s *Server) reviewRoutes() {
 		if e := r.decode(&d); e != nil {
 			return nil, e
 		}
+		if r.Access.Principal.AuthMethod == "AGENTCORE_WORKSPACE" && (d.Policy.Reviews != 2 || !d.Policy.Protocol.Blind || d.Policy.Protocol.CandidateIdentityShown || d.Policy.Protocol.BaselineIdentityShown) {
+			return nil, asset.ErrInvalid
+		}
 		v, e := reviews.EnqueueReview(r.ctx(), r.reviewScope(), rv.Enqueue{ID: r.CommandID, Source: d.Source.domain(), Schema: d.Schema, Kind: d.Kind, Policy: d.Policy, Reason: d.Reason, Priority: d.Priority, Criticality: d.Criticality})
 		return map[string]any{"id": v.ID, "status": v.Status}, e
 	})

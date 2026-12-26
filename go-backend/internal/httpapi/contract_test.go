@@ -46,7 +46,7 @@ func TestTransportAndProjection(t *testing.T) {
 	}
 	p.Capabilities = append(p.Capabilities, identity.Adjudicate)
 	raw, _ = json.Marshal(reviewProjection(v, p, true))
-	if !strings.Contains(string(raw), "annotations") || !strings.Contains(string(raw), "FAIL") {
+	if !strings.Contains(string(raw), "annotations") || strings.Contains(string(raw), "FAIL") {
 		t.Fatal("authorized adjudication")
 	}
 }

@@ -268,6 +268,26 @@ func checkJSONSchema(schema map[string]any, value any, path string) error {
 	return nil
 }
 
+func TestCasePrivateProjection(t *testing.T) {
+	x := g8(t)
+	c := testCase()
+	c.ExpectedOutput, _ = asset.Freeze("PRIVATE_SENTINEL_EXPECTED")
+	c.GroundTruth, _ = asset.Freeze(map[string]string{"truth": "PRIVATE_SENTINEL_GT"})
+	c.Assertions = []catalog.Assertion{{ID: "PRIVATE_SENTINEL_ASSERTION", Kind: "json_equals.v1", Required: true, Config: c.GroundTruth}}
+	one := x.call(t, "judge", "POST", x.url("/cases"), "private", map[string]string{"name": "private"}, 200)
+	path := "/cases/" + one["id"].(string) + "/versions"
+	x.call(t, "judge", "POST", x.url(path), "publish", map[string]any{"version": "v1", "body": c}, 200)
+	x.call(t, "reader", "GET", x.url(path), "", nil, 403)
+	x.call(t, "reader", "GET", x.url(path+"/v1"), "", nil, 403)
+	x.call(t, "A", "GET", x.url("/results"), "", nil, 403)
+	x.call(t, "A", "GET", x.url("/runs"), "", nil, 403)
+	x.call(t, "A", "GET", x.url(path+"/v1"), "", nil, 403)
+	safe := x.call(t, "reader", "GET", x.url(path+"/v1/summary"), "", nil, 200)
+	full := x.call(t, "judge", "GET", x.url(path+"/v1"), "", nil, 200)
+	if strings.Contains(fmt.Sprint(safe), "PRIVATE_SENTINEL") || strings.Contains(x.logs.String(), "PRIVATE_SENTINEL") || strings.Count(fmt.Sprint(full), "PRIVATE_SENTINEL") < 3 {
+		t.Fatal("private projection failed")
+	}
+}
 func TestG8RealHTTPAuthCatalogAndCommands(t *testing.T) {
 	x := g8(t)
 	x.call(t, "", "GET", x.url("/runs"), "", nil, 401)

@@ -53,6 +53,7 @@ type workspaceResult struct {
 	WorkflowRun string     `json:"workflow_run_id"`
 	Answer      *string    `json:"answer"`
 	Digest      string     `json:"artifact_digest"`
+	Tools       asset.JSON `json:"tools"`
 	Models      asset.JSON `json:"models"`
 }
 
@@ -93,6 +94,10 @@ func (t *WorkspaceTarget) Execute(parent context.Context, s ev.Scope, q ev.Reque
 	out.Reason = "无法确认原 AgentCore Run 的执行结果"
 	for ctx.Err() == nil {
 		wire, status, e := t.poll(ctx, key, body)
+		// 丢失回执后只按原身份对账，明确未找到时才允许同键再提交。
+		if e != nil || status >= 500 {
+			delete(body, "query")
+		}
 		if e == nil {
 			switch status {
 			case http.StatusOK:
@@ -129,7 +134,7 @@ func (t *WorkspaceTarget) Execute(parent context.Context, s ev.Scope, q ev.Reque
 						"content_sha256": wire.Digest, "content": *wire.Answer})
 					trace, _ := asset.Freeze(map[string]any{"agentcore_run_id": wire.PlatformRun, "trace_id": wire.Trace,
 						"workflow_run_id": wire.WorkflowRun, "runtime_revision": runtimeRevision,
-						"artifact_digest": wire.Digest, "models": wire.Models})
+						"artifact_digest": wire.Digest, "models": wire.Models, "tools": wire.Tools})
 					artifact := binding(s, q, finalID, "artifact.v1", answer)
 					out.Artifact = &artifact
 					out.Evidence = []ev.Binding{binding(s, q, finalID, "final-answer-evidence.v1", receipt),
@@ -142,6 +147,10 @@ func (t *WorkspaceTarget) Execute(parent context.Context, s ev.Scope, q ev.Reque
 				out.ErrorCategory = "WORKSPACE_EXECUTION_REJECTED"
 				return out, nil
 			case http.StatusConflict:
+				if wire.Status == "WORKSPACE_REQUEST_CONFLICT" {
+					out.ErrorCategory = "WORKSPACE_REQUEST_CONFLICT"
+					return out, nil
+				}
 				if wire.Status == "EVALUATION_TARGET_DRIFT" || wire.Status == "WORKFLOW_DEFINITION_DRIFT" {
 					out.Kind, out.DispatchCertainty, out.TerminalCertainty = ev.Failure, "NOT_DISPATCHED", "NOT_DISPATCHED"
 					out.ErrorCategory = "WORKSPACE_TARGET_UNAVAILABLE"

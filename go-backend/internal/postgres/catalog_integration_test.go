@@ -217,6 +217,34 @@ func testCase() catalog.CaseContent {
 	return catalog.CaseContent{Input: input, TaskGoal: "完成用户目标", AcceptanceCriteria: []string{"保留证据", "答案正确"}, Type: catalog.AgentTask, Capability: "answer", Criticality: catalog.Critical, BodyPolicy: catalog.Retained, Applicability: asset.Applicability{RuleRef: "case-evidence.v1"}}
 }
 
+func TestConcurrentSamplingSeparation(t *testing.T) {
+	db := newDatabase(t)
+	db.migrate(t, "head")
+	a := seedProject(t, db.pool, asset.NewID())
+	ctx := context.Background()
+	store := postgres.Cases{Pool: db.pool}
+	result := make(chan error, 2)
+	for _, purpose := range []string{"INDEPENDENT_HOLDOUT", "JUDGE_CALIBRATION"} {
+		id := asset.NewID()
+		if _, err := store.CreateCase(ctx, a, asset.Create{ID: id, Name: purpose}); err != nil {
+			t.Fatal(err)
+		}
+		c := testCase()
+		c.Input, _ = asset.Freeze(map[string]string{"query": id})
+		c.Metadata, _ = asset.Freeze(map[string]any{"sampling": catalog.Sampling{Purpose: purpose, Category: "SAFETY", Source: "internal", Group: "shared", Event: id, Business: "signal", Risk: "high", License: "local", Answer: "v1", Sanitized: true, Exposure: []string{}}})
+		go func() {
+			_, err := store.PublishCaseVersion(ctx, a, asset.Publish[catalog.CaseContent]{Ref: asset.Ref{EntityID: id, Version: "v1"}, Body: c, Source: asset.Source{Kind: "TEST", Ref: "local", Principal: a.Principal}})
+			result <- err
+		}()
+	}
+	left, right := <-result, <-result
+	if left != nil {
+		left, right = right, left
+	}
+	if left != nil || right != asset.ErrConflict {
+		t.Fatal(left, right)
+	}
+}
 func TestPostgresCatalogPublicationAndSnapshots(t *testing.T) {
 	db := newDatabase(t)
 	db.migrate(t, g1Revision)

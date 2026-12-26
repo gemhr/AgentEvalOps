@@ -84,5 +84,9 @@ func Builtins() []Builtin {
 	quality := base("Agent Execution Integrity", Case, Boolean, "decision", Higher, requirement("agent_quality", "agent-quality-evidence.v1", true))
 	quality.Range = &[2]float64{0, 1}
 	quality.Applicability.RuleRef = "agent_execution_integrity.v1"
-	return append(result, Builtin{"agent_execution_integrity", "v1", quality})
+	precision := base("precision@k", Retrieval, Scalar, "ratio", Higher, requirement("ranked_retrieval", "ranked-retrieval.v1", true), requirement("relevance_ground_truth", "relevance.v1", true))
+	precision.Range = &[2]float64{0, 1}
+	precision.Denominator = "fixed k; short lists count missing slots as misses; duplicate hits contribute only once"
+	precision.Parameters, _ = asset.ParseJSON([]byte(`{"k":5,"rank_source":"actual_retrieval_or_fused_rank"}`))
+	return append(result, Builtin{"agent_execution_integrity", "v1", quality}, Builtin{"precision@k", "v1", precision})
 }

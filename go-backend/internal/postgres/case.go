@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"agentevalops/go-backend/internal/cibusiness"
 	"context"
 
 	"agentevalops/go-backend/internal/asset"
@@ -20,6 +21,19 @@ func (s Cases) CreateCase(ctx context.Context, scope asset.Scope, cmd asset.Crea
 }
 func (s Cases) PublishCaseVersion(ctx context.Context, scope asset.Scope, cmd asset.Publish[catalog.CaseContent]) (catalog.CaseVersion, error) {
 	return publish(ctx, s.Pool, caseTables, scope, cmd, nil, func(ctx context.Context, tx pgx.Tx, body catalog.CaseContent) error {
+		if body.Capability == cibusiness.Replay {
+			_, m, _, _, err := cibusiness.Verify(scope.ProjectID, body.Input)
+			if err != nil {
+				return err
+			}
+			s, err := body.Sampling()
+			if err != nil || s.Purpose != "REGRESSION" || s.Event != m.Event || len(s.Exposure) == 0 {
+				return asset.ErrInvalid
+			}
+		}
+		if err := checkSampling(ctx, tx, scope, cmd.Ref, body); err != nil {
+			return err
+		}
 		if body.Capability == catalog.CIDiagnosisCapability {
 			content, err := asset.Freeze(asset.Content[catalog.CaseContent]{Body: body, Source: cmd.Source})
 			if err != nil {

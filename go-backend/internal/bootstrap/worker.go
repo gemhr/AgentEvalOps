@@ -84,7 +84,16 @@ func Worker(ctx context.Context, url string, config worker.Config, fixtureOnly b
 	supported := worker.FixtureDefinitionSupported
 	closeAdapters := func() {}
 	var onlineJudge *provider.LLMJudgeEvaluator
-	if os.Getenv("BASEBAND_ENABLED") == "1" {
+	if os.Getenv("CI_REPLAY_ENABLED") == "1" {
+		if workspaceEnabled || fixtureOnly || config.OnlineConcurrency != 0 || os.Getenv("CI_EVIDENCE_APPROVAL_FILE") == "" {
+			pool.Close()
+			return nil, nil, asset.ErrInvalid
+		}
+		target = agentquality.ReplayTarget{}
+		evaluator = agentquality.DeterministicEvaluator{}
+		supported = agentquality.DeterministicSupported
+		k.ReplayOnly = true
+	} else if os.Getenv("BASEBAND_ENABLED") == "1" {
 		c, e := provider.BasebandConfigFromEnv()
 		if e != nil {
 			pool.Close()

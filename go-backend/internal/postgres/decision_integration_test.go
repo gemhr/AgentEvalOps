@@ -26,6 +26,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func builtinMetric(t *testing.T, key string) metric.Definition {
+	t.Helper()
+	for _, b := range metric.Builtins() {
+		if b.Key == key {
+			return b.Definition
+		}
+	}
+	t.Fatalf("unknown metric %s", key)
+	return metric.Definition{}
+}
+
 type g6Fixture struct {
 	*g5Fixture
 	gate           postgres.Decisions
@@ -75,9 +86,9 @@ func g6(t *testing.T) *g6Fixture {
 	must(e)
 	_, e = ds.PublishDatasetVersion(ctx, f.s.Scope, asset.Publish[catalog.DatasetContent]{Ref: x.dataset, Body: catalog.DatasetContent{Cases: cr}, Source: source})
 	must(e)
-	for i, builtin := range []int{0, 13, 15} {
+	for i, builtin := range []string{"task_success", "latency", "cost"} {
 		r := asset.Ref{EntityID: asset.NewID(), Version: "g6"}
-		d := metric.Builtins()[builtin].Definition
+		d := builtinMetric(t, builtin)
 		if i == 0 {
 			d.Name = "task_success.v1"
 		} else {
@@ -257,6 +268,55 @@ func (f *g6Fixture) run(t *testing.T, version string, p g6Plan) decision.SourceR
 }
 func (f *g6Fixture) gateCommand(b, c decision.SourceRef, p asset.Ref) decision.Command {
 	return decision.Command{ID: asset.NewID(), Baseline: b, Candidate: c, Policy: p}
+}
+func TestVersionedQualityTransitions(t *testing.T) {
+	f := g6(t)
+	ctx := context.Background()
+	policy := f.policy(t, nil)
+	baseline := f.run(t, "baseline", g6Plan{Success: 8, Latency: 100})
+	cases := []struct {
+		label string
+		plan  g6Plan
+		want  decision.Decision
+	}{
+		{"improved", g6Plan{Success: 9, Latency: 100}, decision.Pass},
+		{"critical", g6Plan{Success: 10, CriticalFail: true, Latency: 100}, decision.Fail},
+		{"missing", g6Plan{Success: 10, Missing: true, Latency: 100}, decision.Blocked},
+		{"drift", g6Plan{Success: 10, Latency: 100}, decision.Blocked},
+	}
+	transitions := map[string]int{}
+	for _, tc := range cases {
+		if tc.label == "drift" {
+			f.cmd.Target.TimeoutMilliseconds++
+		}
+		candidate := f.run(t, tc.label, tc.plan)
+		r, e := f.gate.CreateGate(ctx, f.s, f.gateCommand(baseline, candidate, policy))
+		if e != nil || r.Decision != tc.want || len(r.Cases) != 10 {
+			t.Fatal(tc.label, e, r.Decision, len(r.Cases))
+		}
+		if tc.label == "critical" && (len(r.CriticalRegressions) != 1 || *r.Coverage.Candidate.TaskRate <= *r.Coverage.Baseline.TaskRate) {
+			t.Fatal("critical veto")
+		}
+		for _, row := range r.Cases {
+			transitions[row.TaskTransition]++
+		}
+		t.Logf("%s gate=%s baseline=%s candidate=%s decision=%s reasons=%v", tc.label, r.GateID, r.Baseline.Digest, r.Candidate.Digest, r.Decision, r.Reasons)
+		if out := os.Getenv("QUALITY_RECEIPT_DIR"); out != "" {
+			b, err := json.MarshalIndent(r, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(out, tc.label+".json"), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Log(transitions)
+	for _, key := range []string{"SUCCESS→SUCCESS", "FAILURE→SUCCESS", "SUCCESS→FAILURE", "FAILURE→FAILURE", "NOT_COMPARABLE"} {
+		if transitions[key] == 0 {
+			t.Fatal(key)
+		}
+	}
 }
 func TestG6ControlledComparisonAndPersistence(t *testing.T) {
 	f := g6(t)

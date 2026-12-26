@@ -159,6 +159,22 @@ func (f *g7Fixture) judgeVersions(t *testing.T) (asset.Ref, asset.Ref) {
 	return a, b
 }
 
+func TestIndependentTestIdentitiesAndAdjudication(t *testing.T) {
+	f := g7(t)
+	ctx := context.Background()
+	a, _ := f.judgeVersions(t)
+	run := f.run(t, "candidate", g6Plan{Success: 10, Latency: 100})
+	state, e := f.k.ReadRunState(ctx, f.s.Scope, run.Runs[0])
+	mustG7(t, e)
+	for i, pair := range [][2]string{{"SUCCESS", "SUCCESS"}, {"FAILURE", "FAILURE"}, {"SUCCESS", "FAILURE"}, {"FAILURE", "SUCCESS"}} {
+		item := f.enqueue(t, g7Source(t, state, a, i), f.refs[0], rv.TaskSuccess, 2, true)
+		golden := f.double(t, item, pair[0], pair[1])
+		if len(golden.AnnotationIDs) != 2 || (golden.AdjudicationID != nil) != (pair[0] != pair[1]) {
+			t.Fatal(golden.ID)
+		}
+		t.Logf("TEST_IDENTITY item=%s annotations=%v adjudication=%v frozen=%s decision=%s", item.ID, golden.AnnotationIDs, golden.AdjudicationID != nil, golden.ID, golden.Decision.Value)
+	}
+}
 func TestG7ControlledReviewCalibrationFeedback(t *testing.T) {
 	f := g7(t)
 	ctx := context.Background()

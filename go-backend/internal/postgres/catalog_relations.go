@@ -11,10 +11,30 @@ import (
 )
 
 func publishDatasetRefs(ctx context.Context, tx pgx.Tx, scope asset.Scope, ref asset.Ref, body catalog.DatasetContent) error {
+	purpose := ""
+	inputs := map[string]bool{}
 	for i, r := range body.Cases {
-		if _, err := loadVersion[catalog.CaseContent](ctx, tx, caseTables, scope, r); err != nil {
+		v, err := loadVersion[catalog.CaseContent](ctx, tx, caseTables, scope, r)
+		if err != nil {
 			return err
 		}
+		c := v.Content().Body
+		s, err := c.Sampling()
+		if err != nil {
+			return err
+		}
+		if i > 0 && s.Purpose != purpose {
+			return asset.ErrConflict
+		}
+		purpose = s.Purpose
+		key := c.Input.Digest()
+		if purpose == "JUDGE_CALIBRATION" {
+			key += c.TaskGoal
+		}
+		if purpose != "" && inputs[key] {
+			return asset.ErrConflict
+		}
+		inputs[key] = true
 		if _, err := tx.Exec(ctx, "INSERT INTO evaluation_dataset_cases(project_id,dataset_id,dataset_version,position,case_id,case_version) VALUES($1,$2,$3,$4,$5,$6)", scope.ProjectID, ref.EntityID, ref.Version, i, r.EntityID, r.Version); err != nil {
 			return err
 		}

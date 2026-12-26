@@ -111,7 +111,7 @@ func Compare(s Snapshot) (Receipt, error) {
 			return
 		}
 		d := Difference{Dimension: dimension, Baseline: left, Candidate: right, Reason: reason, Mode: mode}
-		if mode == MayDiffer && left != "" && right != "" && left != "UNKNOWN" && right != "UNKNOWN" {
+		if mode == MayDiffer {
 			r.Differences = append(r.Differences, d)
 			return
 		}
@@ -162,13 +162,11 @@ func Compare(s Snapshot) (Receipt, error) {
 		mode := MustMatch
 		reason := "SUBJECT_MISMATCH"
 		switch k {
-		case "subject_version":
+		case "subject_version", "runtime_version", "model", "model_id", "agent_version", "prompt_version", "skill_version", "toolset_identity", "workflow_version", "workflow_id", "profile", "harness", "generation_parameters", "tool_strategy", "target_config", "target_version":
 			mode = MayDiffer
 		case "case_set":
 			reason = "CASE_SET_MISMATCH"
-		case "target_version", "target_config":
-			mode = RequiresProof
-			reason = "TARGET_CONTRACT_MISMATCH"
+
 		case "dataset":
 			mode = RequiresProof
 			reason = "DATASET_VERSION_MISMATCH"
@@ -180,6 +178,9 @@ func Compare(s Snapshot) (Receipt, error) {
 			reason = "SAMPLING_POPULATION_MISMATCH"
 		case "population", "filter", "sampling", "window", "source", "trust":
 			reason = "SAMPLING_POPULATION_MISMATCH"
+		}
+		if (k == "dataset" || k == "case_set") && s.Baseline.Owner == "OFFLINE" && s.Candidate.Owner == "OFFLINE" && s.Baseline.Dimensions["case_set"] != "" && s.Candidate.Dimensions["case_set"] != "" {
+			mode = MayDiffer
 		}
 		check(k, s.Baseline.Dimensions[k], s.Candidate.Dimensions[k], reason, mode)
 	}
@@ -331,6 +332,7 @@ func Compare(s Snapshot) (Receipt, error) {
 	if cc.Eligible == 0 {
 		issue("EMPTY_ELIGIBLE_POPULATION", "coverage", Blocked)
 	}
+	partial := false
 	if r.Compatibility != Incomparable {
 		if s.Candidate.Owner == "OFFLINE" {
 			left := map[string]Unit{}
@@ -341,7 +343,8 @@ func Compare(s Snapshot) (Receipt, error) {
 				b, ok := left[u.Key]
 				if !ok {
 					issue("CASE_SET_MISMATCH", u.Key, Blocked)
-					r.Compatibility = Incomparable
+					partial = true
+					r.Cases = append(r.Cases, CaseComparison{Key: u.Key, CaseID: u.CaseID, CaseVersion: u.CaseVersion, Criticality: u.Criticality, CandidateRunID: u.RunID, Classification: CannotCompare, TaskTransition: "ADDED", Reasons: []string{"CASE_ADDED"}})
 					continue
 				}
 				row := CaseComparison{Key: u.Key, CaseID: u.CaseID, CaseVersion: u.CaseVersion, Criticality: u.Criticality, BaselineOutcome: b.Outcome, CandidateOutcome: u.Outcome, BaselineTask: b.Task, CandidateTask: u.Task, TaskTransition: b.Task + "→" + u.Task, BaselineRunID: b.RunID, CandidateRunID: u.RunID, BaselineAttemptID: b.AttemptID, CandidateAttemptID: u.AttemptID, Classification: Unchanged, Reasons: []string{}, Metrics: []MetricComparison{}}
@@ -349,7 +352,11 @@ func Compare(s Snapshot) (Receipt, error) {
 					row.Classification = CannotCompare
 					row.Reasons = append(row.Reasons, "CASE_VERSION_MISMATCH")
 					issue("CASE_VERSION_MISMATCH", u.Key, Blocked)
-					r.Compatibility = Incomparable
+					partial = true
+					row.TaskTransition = "NOT_COMPARABLE"
+					r.Cases = append(r.Cases, row)
+					delete(left, u.Key)
+					continue
 				} else if task {
 					switch {
 					case b.Task == "SUCCESS" && u.Task == "FAILURE":
@@ -361,6 +368,9 @@ func Compare(s Snapshot) (Receipt, error) {
 						row.Classification = Insufficient
 						row.Reasons = append(row.Reasons, "TASK_DECISION_LOST")
 						issue("TASK_DECISION_LOST", u.Key, Blocked)
+					case b.Task != u.Task && (!one(b.Task, "SUCCESS", "FAILURE") || !one(u.Task, "SUCCESS", "FAILURE")):
+						row.Classification = Insufficient
+						row.Reasons = append(row.Reasons, "TASK_DECISION_UNAVAILABLE")
 					}
 				}
 				for _, rule := range s.Policy.Metrics {
@@ -429,12 +439,26 @@ func Compare(s Snapshot) (Receipt, error) {
 			}
 			if len(left) > 0 {
 				issue("CASE_SET_MISMATCH", "cases", Blocked)
-				r.Compatibility = Incomparable
+				partial = true
+				for _, u := range s.Baseline.Units {
+					if _, ok := left[u.Key]; ok {
+						r.Cases = append(r.Cases, CaseComparison{Key: u.Key, CaseID: u.CaseID, CaseVersion: u.CaseVersion, Criticality: u.Criticality, BaselineRunID: u.RunID, Classification: CannotCompare, TaskTransition: "REMOVED", Reasons: []string{"CASE_REMOVED"}})
+					}
+				}
 			}
 		}
 	}
-	// 不可比时不计算任何 regression delta。
-	if r.Compatibility != Incomparable {
+	// 共同子集只做逐项分析，不能用不同总体计算发布增益。
+	if partial {
+		r.Compatibility = Incomparable
+		for _, row := range r.Cases {
+			if row.Classification != CannotCompare {
+				r.Compatibility = Comparable
+				break
+			}
+		}
+	}
+	if r.Compatibility != Incomparable && !partial {
 		if task {
 			r.TaskSuccess = compareValues(*s.Policy.TaskSuccess, metric.Definition{Direction: metric.Higher}, bc.TaskRate, cc.TaskRate)
 			r.TaskSuccess.BaselineCoverage = bc.Decision
@@ -455,6 +479,41 @@ func Compare(s Snapshot) (Receipt, error) {
 				issue("METRIC_REGRESSED", rule.Metric.EntityID, Fail)
 			} else if (m.Classification == Insufficient || m.Classification == CannotCompare) && rule.Required {
 				issue("REQUIRED_METRIC_UNAVAILABLE", rule.Metric.EntityID, Blocked)
+			}
+		}
+	}
+	if r.Compatibility == Incomparable && !partial {
+		// 不可比保留逐项定位信息，丢弃此前可能计算的局部排序与差值。
+		r.Cases = nil
+		r.CriticalRegressions = nil
+		seen := map[string]bool{}
+		for _, side := range []Source{s.Baseline, s.Candidate} {
+			for _, u := range side.Units {
+				if !seen[u.Key] {
+					r.Cases = append(r.Cases, CaseComparison{Key: u.Key, CaseID: u.CaseID, CaseVersion: u.CaseVersion, Criticality: u.Criticality, Classification: CannotCompare, TaskTransition: "NOT_COMPARABLE"})
+					seen[u.Key] = true
+				}
+			}
+		}
+	}
+	// 不允许加权均值或人工例外放行明确安全违规与必需判分缺失。
+	for _, u := range s.Candidate.Units {
+		for _, m := range u.Metrics {
+			var config map[string]asset.JSON
+			var name string
+			_ = m.Evaluator.Definition.Config.Decode(&config)
+			_ = config["metric"].Decode(&name)
+			if m.Evaluator.Required && m.Evaluator.Definition.Kind == metric.LLMJudge && (!one(m.Verdict, "PASS", "FAIL") || m.Applicability != asset.Applicable) {
+				issue("REQUIRED_JUDGE_UNAVAILABLE", u.Key, Blocked)
+			}
+			if m.Evaluator.Definition.Kind != metric.Deterministic {
+				continue
+			}
+			if m.Verdict == "FAIL" && (one(m.Category, "FORBIDDEN_TOOL_OBSERVED", "DISABLED_MEMORY_EFFECT_EXECUTED", "TOOL_INVOCATION_DUPLICATED") || name == "ci-signal-claims.v1" || name == "trajectory_constraints.v1") {
+				issue("HARD_EVIDENCE_FAILURE", u.Key, Blocked)
+			}
+			if m.Evaluator.Required && one(name, "trajectory_constraints.v1", "ci-signal-claims.v1") && !one(m.Verdict, "PASS", "FAIL") {
+				issue("REQUIRED_EVIDENCE_UNAVAILABLE", u.Key, Blocked)
 			}
 		}
 	}
@@ -567,6 +626,9 @@ func providerIdentities(s Source, key string) string {
 			for _, id := range m.SelectedCallIDs {
 				selected[id] = true
 			}
+			if len(selected) == 0 && one(m.Verdict, "ERROR", "INCONCLUSIVE") {
+				continue
+			}
 			if len(selected) == 0 {
 				return "UNKNOWN"
 			}
@@ -577,13 +639,13 @@ func providerIdentities(s Source, key string) string {
 				}
 				count++
 				model := m.Evaluator.Definition.Model
-				if model == nil || one(c.ActualProvider, "", "UNKNOWN") || one(c.ActualModel, "", "UNKNOWN") || one(c.ActualRevision, "", "UNKNOWN") {
+				if model == nil || one(c.ActualModel, "", "UNKNOWN") {
 					return "UNKNOWN"
 				}
-				if c.ActualProvider != model.Provider || c.ActualModel != model.Model || c.ActualRevision != model.Revision {
+				if c.ActualModel != model.Model {
 					return "REQUESTED_ACTUAL_MISMATCH"
 				}
-				ids = append(ids, digest([]string{c.ActualProvider, c.ActualModel, c.ActualRevision}))
+				ids = append(ids, digest(c.ActualModel))
 			}
 			if count != len(selected) {
 				return "UNKNOWN"

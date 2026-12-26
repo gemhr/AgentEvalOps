@@ -102,8 +102,8 @@ func TestComparabilityPolicyExceptionsAndProvider(t *testing.T) {
 	}
 	m.Calls[0].ActualModel = "m"
 	m.Calls[0].ActualRevision = "UNKNOWN"
-	if providerIdentities(Source{Units: []Unit{{Metrics: []MetricFact{m}}}}, ref.EntityID) != "UNKNOWN" {
-		t.Fatal("unknown revision accepted")
+	if providerIdentities(Source{Units: []Unit{{Metrics: []MetricFact{m}}}}, ref.EntityID) == "UNKNOWN" {
+		t.Fatal("matching model rejected without revision")
 	}
 }
 func TestSamplingAggregateAndExitContract(t *testing.T) {
@@ -200,5 +200,34 @@ func TestOfflineFinalAttemptRepeatAndFrozenIdentity(t *testing.T) {
 	r, e = Compare(s)
 	if e != nil || r.Decision != Blocked || !one("EVIDENCE_SEMANTICS_MISMATCH", r.Reasons...) || r.TaskSuccess.Delta != nil {
 		t.Fatal("case schema mismatch hidden", r.Decision, r.Reasons, e)
+	}
+}
+
+func TestDevelopmentVariablesAndCommonCases(t *testing.T) {
+	s := testSnapshot()
+	s.Baseline.Dimensions["target_config"] = "v1"
+	s.Candidate.Dimensions["target_config"] = "v2"
+	s.Candidate.Dimensions["harness"] = "new"
+	s.Candidate.Dimensions["model_id"] = "candidate"
+	r, e := Compare(s)
+	if e != nil || r.Decision != Pass {
+		t.Fatal(r.Decision, e)
+	}
+	unavailable := testSnapshot()
+	unavailable.Baseline.Units[0].Task = "FAILURE"
+	unavailable.Candidate.Units[0].Task = "EVALUATOR_ERROR"
+	r, e = Compare(unavailable)
+	if e != nil || r.Summary.Insufficient != 1 {
+		t.Fatal(r.Summary, e)
+	}
+	u := s.Candidate.Units[0]
+	u.Key = "more/1"
+	u.CaseID = "more"
+	s.Candidate.Units = append(s.Candidate.Units, u)
+	s.Baseline.Dimensions["case_set"] = "a"
+	s.Candidate.Dimensions["case_set"] = "b"
+	r, e = Compare(s)
+	if e != nil || r.Decision != Blocked || r.Summary.Incomparable != 1 || r.Summary.Unchanged != 1 || r.TaskSuccess.Delta != nil {
+		t.Fatal(r.Summary, r.Decision, e)
 	}
 }

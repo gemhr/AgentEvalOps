@@ -67,7 +67,12 @@ func (c WorkspaceClaims) Allows(capability Capability) bool {
 	switch capability {
 	case Read:
 		return c.Method == "GET"
-	case Write, PublishDataset, Execute, RunGate, ManagePolicy:
+	case Review, Adjudicate, PublishGolden:
+		// 委托仅限定路由。项目角色由 ProductIdentity.Authorize 每次重新查询。
+		return strings.HasPrefix(c.Path, "/api/v1/projects/"+c.Project+"/reviews/") || c.Path == "/api/v1/projects/"+c.Project+"/reviews" && (c.Method == "GET" || c.Manage)
+	case ManagePolicy:
+		return c.Manage && (c.Method == "POST" || strings.HasPrefix(c.Path, "/api/v1/projects/"+c.Project+"/calibrations/"))
+	case Write, PublishDataset, Execute, RunGate:
 		return c.Manage && c.Method == "POST"
 	default:
 		return false

@@ -25,7 +25,7 @@ func SubjectDimensions(j asset.JSON) map[string]string {
 		return "UNKNOWN"
 	}
 	out := map[string]string{"subject": read("subject", "agent_id", "agent"), "subject_version": read("subject_version", "agent_version", "revision"), "environment": read("environment", "deployment_environment"), "run_mode": read("run_mode")}
-	for _, k := range []string{"workflow_id", "workflow_version", "toolset_identity", "runtime_version", "profile"} {
+	for _, k := range []string{"agent_version", "model_id", "model", "prompt_version", "tool_strategy", "workflow_id", "workflow_version", "toolset_identity", "runtime_version", "profile", "harness", "budget", "generation_parameters", "business_cutoff", "evidence_scope", "skill_version", "mcp_deployment", "tool_schema"} {
 		if v, ok := fields[k]; ok {
 			out[k] = v.String()
 		}
@@ -39,6 +39,9 @@ func Offline(ref SourceRef, states []ev.RunState) (Source, error) {
 		if state.Run.Snapshot.Target.ID == "localagent-adaptive-http" {
 			adaptiveAttempts = append(adaptiveAttempts, state.Attempts...)
 		}
+		if state.Run.CancellationRequested() {
+			s.Reasons = append(s.Reasons, "RUN_CANCELLED")
+		}
 		if !state.Run.Status.Terminal() {
 			s.Reasons = append(s.Reasons, "SOURCE_NOT_TERMINAL")
 		}
@@ -47,6 +50,8 @@ func Offline(ref SourceRef, states []ev.RunState) (Source, error) {
 			s.Reasons = append(s.Reasons, "LEGACY_INSUFFICIENT_PROVENANCE")
 		}
 		dims := SubjectDimensions(state.Run.Snapshot.Subject)
+		dims["timeout_budget"] = fmt.Sprint(state.Run.Snapshot.Target.TimeoutMilliseconds)
+		dims["retry_policy"] = digest(state.Run.Snapshot.Retry)
 		dims["target_kind"] = state.Run.Snapshot.Target.Kind
 		dims["target_version"] = state.Run.Snapshot.Target.Version
 		dims["target_config"] = state.Run.Snapshot.Target.Config.Digest()
@@ -54,9 +59,9 @@ func Offline(ref SourceRef, states []ev.RunState) (Source, error) {
 			var config map[string]asset.JSON
 			var runtimeRevision string
 			if state.Run.Snapshot.Target.Config.Decode(&config) != nil || config["runtime_revision"].Decode(&runtimeRevision) != nil || runtimeRevision == "" {
-				s.Reasons = append(s.Reasons, "WORKSPACE_RUNTIME_REVISION_MISSING")
+				dims["target_config"] = "UNKNOWN"
 			} else {
-				// 授权和 Agent 修订每次接纳独立。可比性仍要求 Native 配置完全一致。
+				// 授权和 Agent 修订每次接纳独立。保留 Native 配置差异供版本比较。
 				dims["target_config"] = runtimeRevision
 				var binding string
 				if config["runtime_binding"].Decode(&binding) == nil && binding != "" {

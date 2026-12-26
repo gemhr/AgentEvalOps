@@ -153,6 +153,7 @@ func (s *Server) Authenticate(ctx context.Context, h *http.Request) (identity.Pr
 	return s.Bearer.AuthenticateBearer(ctx, strings.TrimPrefix(auth, "Bearer "))
 }
 func (s *Server) serve(w http.ResponseWriter, h *http.Request, e route) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	started := time.Now()
 	id := requestID(h)
 	w.Header().Set("X-Request-ID", id)
@@ -189,6 +190,11 @@ func (s *Server) serve(w http.ResponseWriter, h *http.Request, e route) {
 		return
 	}
 	if (e.Capability == identity.Review || e.Capability == identity.Adjudicate || e.Capability == identity.PublishGolden || e.Capability == identity.PublishDataset || e.Capability == identity.ApproveException) && p.Type != "HUMAN" {
+		fail(asset.ErrForbidden)
+		return
+	}
+	// 独立标注账号不能通过通用读取旁路看到判分。特权账号与标注账号分离。
+	if a.Principal.Has(identity.Review) && !a.Principal.Has(identity.Adjudicate) && e.Capability == identity.Read && !strings.HasSuffix(e.Path, "/overview") {
 		fail(asset.ErrForbidden)
 		return
 	}

@@ -214,6 +214,25 @@ func forceExpiry(t *testing.T, f *kernelFixture, table, id string) {
 	}
 }
 
+func TestPendingCancellationPreventsDispatch(t *testing.T) {
+	f := fixture(t)
+	ctx := context.Background()
+	o := create(t, f)
+	r, e := f.k.CancelPending(ctx, f.s, o.RunID, asset.NewID())
+	reply(t, r, e, ev.Applied)
+	r, e = f.k.ClaimExecutionAttempt(ctx, f.s, o, "worker", time.Minute)
+	reply(t, r, e, ev.NotClaimed)
+	state, e := f.k.ReadRunState(ctx, f.s.Scope, o.RunID)
+	if e != nil || state.Attempts[0].Outcome != ev.Cancelled || state.Attempts[0].Metadata.Observation.DispatchCertainty != "NOT_DISPATCHED" {
+		t.Fatal(e, r)
+	}
+	o = create(t, f)
+	start(t, f, o, time.Minute)
+	r, e = f.k.CancelPending(ctx, f.s, o.RunID, asset.NewID())
+	reply(t, r, e, ev.Applied)
+	r, e = f.k.CancelPending(ctx, f.s, o.RunID, asset.NewID())
+	reply(t, r, e, ev.AlreadyApplied)
+}
 func TestG2ExecutionAndAtomicHandoff(t *testing.T) {
 	f := fixture(t)
 	ctx := context.Background()

@@ -3,6 +3,7 @@ package evaluation
 import (
 	"agentevalops/go-backend/internal/asset"
 	"agentevalops/go-backend/internal/catalog"
+	"agentevalops/go-backend/internal/cibusiness"
 	"agentevalops/go-backend/internal/cigovernance"
 	"context"
 	"fmt"
@@ -93,6 +94,9 @@ func (p RetryPolicy) Validate() error {
 	return nil
 }
 func (p RetryPolicy) Allows(a Attempt, automatic, authorized, unknownAck bool) bool {
+	if a.Metadata.Observation.ErrorCategory == "CANCELLED_BEFORE_DISPATCH" {
+		return false
+	}
 	if a.Status != "TERMINAL" || a.Outcome == Success || a.Number >= p.MaxAttempts {
 		return false
 	}
@@ -204,6 +208,9 @@ func FreezeRun(c CreateRun, project string, caps EvaluatorExecutionCapability) (
 	}
 	seen := map[string]bool{}
 	for _, item := range in.Manifest {
+		if (item.Case.Capability == cibusiness.Replay) != (c.Target.Kind == cibusiness.Replay) {
+			return RunSnapshot{}, asset.ErrForbidden
+		}
 		if item.Identity.ProjectID != project || item.Identity.Ref.Validate() != nil || seen[item.Identity.Ref.EntityID] {
 			return RunSnapshot{}, asset.ErrInvalid
 		}
@@ -213,6 +220,15 @@ func FreezeRun(c CreateRun, project string, caps EvaluatorExecutionCapability) (
 	for _, e := range in.Evaluators {
 		if e.Identity.ProjectID != project || e.Identity.Ref.Validate() != nil || ev[e.Identity.Ref] || e.Definition.Validate() != nil {
 			return RunSnapshot{}, asset.ErrInvalid
+		}
+		if c.Target.Kind == cibusiness.Replay {
+			var cfg struct {
+				Metric string
+				K      int
+			}
+			if c.Target.Version != cibusiness.ReplaySchema || c.Target.Config.String() != "{}" || e.Definition.Kind != "DETERMINISTIC" || e.Definition.Config.Decode(&cfg) != nil || cfg.Metric != cibusiness.ReplayMetric {
+				return RunSnapshot{}, asset.ErrInvalid
+			}
 		}
 		if !caps.Supports(e) {
 			return RunSnapshot{}, asset.ErrUnsupported
@@ -266,6 +282,9 @@ func (o Outcome) Validate(p, r, a, q string) error {
 			return asset.ErrInvalid
 		}
 	case Timeout, Cancelled:
+		if o.Kind == Cancelled && o.DispatchCertainty == "NOT_DISPATCHED" && o.TerminalCertainty == "NOT_DISPATCHED" && o.Source == "WORKER" && o.Protocol == "cancel-pending.v1" {
+			break
+		}
 		if o.TerminalCertainty != "REMOTE_CONFIRMED" {
 			return asset.ErrInvalid
 		}
@@ -294,14 +313,19 @@ type Receipt struct {
 
 func Intent(v any) (string, error) { j, e := asset.Freeze(v); return j.Digest(), e }
 
+func (r Run) CancellationRequested() bool {
+	return len(r.StatusReason) == 43 && r.StatusReason[:7] == "cancel:" && asset.ValidID(r.StatusReason[7:])
+}
+
 type Run struct {
-	ID         string      `json:"id"`
-	ProjectID  string      `json:"project_id"`
-	Status     RunStatus   `json:"status"`
-	Snapshot   RunSnapshot `json:"kernel_snapshot"`
-	CreationID string      `json:"creation_command_id"`
-	Intent     string      `json:"creation_intent_digest"`
-	SourceID   *string     `json:"source_run_id"`
+	StatusReason string      `json:"status_reason,omitempty"`
+	ID           string      `json:"id"`
+	ProjectID    string      `json:"project_id"`
+	Status       RunStatus   `json:"status"`
+	Snapshot     RunSnapshot `json:"kernel_snapshot"`
+	CreationID   string      `json:"creation_command_id"`
+	Intent       string      `json:"creation_intent_digest"`
+	SourceID     *string     `json:"source_run_id"`
 }
 type Request struct {
 	ID, IdempotencyKey string
@@ -310,6 +334,7 @@ type Request struct {
 	RunID, AttemptID   string
 }
 type Attempt struct {
+	TaskRef     string          `json:"task_ref,omitempty"`
 	ID          string          `json:"id"`
 	ProjectID   string          `json:"project_id"`
 	RunID       string          `json:"run_id"`
@@ -444,7 +469,20 @@ type FinalizeResult struct {
 	CommandID, ResultID string
 	Value               ResultValue
 }
+
+// ModeOf 由执行目标派生，历史未识别协议不推断为 Live。
+func ModeOf(kind string) string {
+	switch kind {
+	case "FIXTURE", cibusiness.Replay:
+		return kind
+	case "WORKSPACE_AGENTCORE":
+		return "LIVE"
+	}
+	return "OTHER"
+}
+
 type EvaluationResult struct {
+	TargetKind       string      `json:"target_kind,omitempty"`
 	ID               string      `json:"id"`
 	WorkID           *string     `json:"work_id"`
 	Value            ResultValue `json:"kernel_value"`

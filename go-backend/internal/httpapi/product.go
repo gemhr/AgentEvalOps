@@ -3,6 +3,7 @@ package httpapi
 import (
 	"agentevalops/go-backend/internal/asset"
 	"agentevalops/go-backend/internal/catalog"
+	"agentevalops/go-backend/internal/cibusiness"
 	"agentevalops/go-backend/internal/decision"
 	ev "agentevalops/go-backend/internal/evaluation"
 	"agentevalops/go-backend/internal/experiment"
@@ -69,6 +70,13 @@ func (r *request) runCommand(d runRequest) (ev.CreateRun, error) {
 	snapshot, e := (ev.Builder{Assets: r.server.assets()}).BuildRunSnapshot(r.ctx(), r.scope(), ev.BuildRunSnapshot{Suite: d.Suite, Dataset: d.Dataset, SelectedCases: d.Cases, Evaluators: d.Evaluators})
 	if e != nil {
 		return ev.CreateRun{}, e
+	}
+	if d.Target.Kind == cibusiness.Replay {
+		for _, c := range snapshot.Input().Manifest {
+			if _, _, _, _, err := cibusiness.Verify(r.scope().ProjectID, c.Case.Input); err != nil {
+				return ev.CreateRun{}, err
+			}
+		}
 	}
 	if d.Retry.Version == "" {
 		d.Retry = ev.RetryPolicy{Version: "NO_RETRY.v1", MaxAttempts: 1}
@@ -178,6 +186,9 @@ func (s *Server) productRoutes() {
 		out := map[string]any{"id": p.ID, "organization_id": p.OrganizationID, "name": p.Name, "created_at": p.CreatedAt, "analytics": v}
 		if r.Access.Principal.AuthMethod == "AGENTCORE_WORKSPACE" {
 			out["capabilities"] = r.Access.Principal.Capabilities
+			if r.Access.Principal.Has(identity.Review) && !r.Access.Principal.Has(identity.Adjudicate) {
+				delete(out, "analytics")
+			}
 		}
 		return out, e
 	})
@@ -216,6 +227,12 @@ func (s *Server) productRoutes() {
 		}
 		reply, e := s.kernelFor(c.Snapshot.Input()).CreateRun(r.ctx(), r.evaluationScope(), c)
 		return commandReply(reply, e)
+	})
+	s.add("POST", "/runs/{id}/cancel", identity.Execute, true, struct{}{}, func(r *request) (any, error) {
+		if r.decode(&struct{}{}) != nil {
+			return nil, asset.ErrInvalid
+		}
+		return commandReply(s.Kernel.CancelPending(r.ctx(), r.evaluationScope(), r.HTTP.PathValue("id"), r.CommandID))
 	})
 	for _, path := range []string{"/runs/{id}", "/runs/{id}/state"} {
 		s.add("GET", path, identity.Read, false, nil, func(r *request) (any, error) {

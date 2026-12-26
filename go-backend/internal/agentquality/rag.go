@@ -226,7 +226,7 @@ func Ranking(metric string, k int, gt *GroundTruth, r RAGArtifact) (RankingValue
 	if gt == nil {
 		return rankingState(asset.MissingEvidence), nil
 	}
-	if metric == "recall@k.v1" || metric == "mrr.v1" {
+	if metric == "precision@k.v1" || metric == "recall@k.v1" || metric == "mrr.v1" {
 		if gt.Relevant == nil {
 			return rankingState(asset.MissingEvidence), nil
 		}
@@ -273,6 +273,9 @@ func Ranking(metric string, k int, gt *GroundTruth, r RAGArtifact) (RankingValue
 			if relevant[key] {
 				hits[key] = true
 			}
+		}
+		if metric == "precision@k.v1" {
+			return rankedValue(float64(len(hits))/float64(k), source), nil
 		}
 		return rankedValue(float64(len(hits))/float64(len(relevant)), source), nil
 	}

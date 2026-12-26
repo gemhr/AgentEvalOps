@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jackc/pgx/v5"
+
 	"time"
 )
 
@@ -53,6 +54,9 @@ func attemptsAndWorks(ctx context.Context, tx pgx.Tx, s ev.Scope, run string) ([
 	return attempts, works, rows.Err()
 }
 func retryInTransaction(ctx context.Context, tx pgx.Tx, s ev.Scope, r ev.Run, c ev.Retry, automatic bool) (ev.Reply, error) {
+	if r.CancellationRequested() {
+		return ev.Reply{}, stop(ev.Rejected, "RUN_CANCELLED")
+	}
 	digest, e := ev.Intent(struct {
 		Retry ev.Retry
 		Actor string
@@ -157,7 +161,7 @@ func (k Evaluation) CoordinateRun(ctx context.Context, s ev.Scope, id string) (e
 			if !ok {
 				return ev.Reply{}, stop(ev.IntegrityBlocked, "MISSING_ATTEMPT")
 			}
-			if r.Snapshot.Retry.Allows(a, true, false, false) {
+			if !r.CancellationRequested() && r.Snapshot.Retry.Allows(a, true, false, false) {
 				if mode != "GO_ACTIVE" {
 					return ev.Reply{Code: ev.NotReady, Reason: "DRAIN_REQUIRES_CHILD"}, nil
 				}
@@ -181,6 +185,10 @@ func (k Evaluation) CoordinateRun(ctx context.Context, s ev.Scope, id string) (e
 					return ev.Reply{}, stop(ev.IntegrityBlocked, "RESULT_WORK_MISMATCH")
 				}
 			}
+		}
+		// 保留数据库管线终态约束，业务取消由 status_reason 区分。未知外部状态始终优先。
+		if r.CancellationRequested() && reply.Status != string(ev.RunUnknown) {
+			reply.Status = string(ev.RunCompleted)
 		}
 		_, e = tx.Exec(ctx, "UPDATE evaluation_runs SET status=$3,finished_at=clock_timestamp() WHERE project_id=$1 AND id=$2", s.ProjectID, r.ID, reply.Status)
 		reply.ID = r.ID
@@ -223,21 +231,22 @@ func (k Evaluation) Candidates(ctx context.Context, kind CandidateKind, after Ev
 		if kind == ExpiredExecution {
 			pred = "a.status IN ('CLAIMED','RUNNING') AND a.lease_expires_at<=clock_timestamp()"
 		}
-		sql = "SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND r.contract_version IS NOT NULL AND r.status IN ('PENDING','RUNNING') AND " + pred + " AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3"
+		sql = "SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND (r.execution_target_kind='EVIDENCE_REPLAY')=$5 AND r.contract_version IS NOT NULL AND r.status IN ('PENDING','RUNNING') AND " + pred + " AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3"
 	case PendingEvaluator, ExpiredEvaluator:
 		pred := "w.status='PENDING' AND w.next_available_at<=clock_timestamp()"
 		if kind == ExpiredEvaluator {
 			pred = "w.status='CLAIMED' AND w.lease_expires_at<=clock_timestamp()"
 		}
-		sql = "SELECT w.project_id::text,w.run_id::text,w.attempt_id::text,w.id::text,w.created_at,w.id::text FROM evaluation_evaluator_works w JOIN evaluation_runs r ON r.project_id=w.project_id AND r.id=w.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND r.status='RUNNING' AND " + pred + " AND (w.created_at,w.id)>($1,$2::uuid) ORDER BY w.created_at,w.id LIMIT $3"
+		sql = "SELECT w.project_id::text,w.run_id::text,w.attempt_id::text,w.id::text,w.created_at,w.id::text FROM evaluation_evaluator_works w JOIN evaluation_runs r ON r.project_id=w.project_id AND r.id=w.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND (r.execution_target_kind='EVIDENCE_REPLAY')=$5 AND r.status='RUNNING' AND " + pred + " AND (w.created_at,w.id)>($1,$2::uuid) ORDER BY w.created_at,w.id LIMIT $3"
 	case RunningRun:
-		sql = "SELECT project_id::text,id::text,''::text,''::text,created_at,id::text FROM evaluation_runs r WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND contract_version IS NOT NULL AND status='RUNNING' AND (created_at,id)>($1,$2::uuid) ORDER BY created_at,id LIMIT $3"
+		sql = "SELECT project_id::text,id::text,''::text,''::text,created_at,id::text FROM evaluation_runs r WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND (r.execution_target_kind='EVIDENCE_REPLAY')=$5 AND contract_version IS NOT NULL AND status='RUNNING' AND (created_at,id)>($1,$2::uuid) ORDER BY created_at,id LIMIT $3"
 	case MissingEvaluatorSlots:
-		sql = `SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND a.execution_outcome_kind='SUCCESS' AND EXISTS(SELECT 1 FROM jsonb_array_elements(r.kernel_snapshot->'Input'->'evaluator_specs') spec WHERE NOT EXISTS(SELECT 1 FROM evaluation_evaluator_works w WHERE w.project_id=a.project_id AND w.run_id=a.run_id AND w.attempt_id=a.id AND w.evaluator_id=spec->'identity'->'ref'->>'entity_id' AND w.evaluator_version=spec->'identity'->'ref'->>'version')) AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3`
+		sql = `SELECT a.project_id::text,a.run_id::text,a.id::text,''::text,a.created_at,a.id::text FROM evaluation_attempts a JOIN evaluation_runs r ON r.project_id=a.project_id AND r.id=a.run_id WHERE (r.execution_target_kind='WORKSPACE_AGENTCORE')=$4 AND (r.execution_target_kind='EVIDENCE_REPLAY')=$5 AND a.execution_outcome_kind='SUCCESS' AND EXISTS(SELECT 1 FROM jsonb_array_elements(r.kernel_snapshot->'Input'->'evaluator_specs') spec WHERE NOT EXISTS(SELECT 1 FROM evaluation_evaluator_works w WHERE w.project_id=a.project_id AND w.run_id=a.run_id AND w.attempt_id=a.id AND w.evaluator_id=spec->'identity'->'ref'->>'entity_id' AND w.evaluator_version=spec->'identity'->'ref'->>'version')) AND (a.created_at,a.id)>($1,$2::uuid) ORDER BY a.created_at,a.id LIMIT $3`
 	default:
 		return nil, asset.ErrInvalid
 	}
-	rows, e := k.Pool.Query(ctx, sql, after.CreatedAt, after.ID, limit, k.WorkspaceOnly)
+
+	rows, e := k.Pool.Query(ctx, sql, after.CreatedAt, after.ID, limit, k.WorkspaceOnly, k.ReplayOnly)
 	if e != nil {
 		return nil, e
 	}

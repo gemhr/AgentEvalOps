@@ -78,7 +78,16 @@ func (k Reviews) PrepareCalibration(ctx context.Context, s rv.Scope, c rv.Calibr
 		if sample.Case != selected[i] {
 			return snapshot, asset.ErrInvalid
 		}
-		pair := rv.CalibrationPair{Case: sample.Case}
+		version, err := loadVersion[catalog.CaseContent](ctx, tx, caseTables, s.Scope.Scope, sample.Case)
+		if err != nil {
+			return snapshot, err
+		}
+		sampling, err := version.Content().Body.Sampling()
+		if err != nil {
+			return snapshot, err
+		}
+		pair := rv.CalibrationPair{Case: sample.Case, Business: sampling.Business, Risk: sampling.Risk, Group: sampling.Group}
+
 		if sample.GoldenID != "" {
 			var g rv.GoldenLabel
 			if e = reviewDecode(ctx, tx, s.Scope.Scope, "evaluation_golden_labels", "golden_bytes", sample.GoldenID, &g); e != nil {
@@ -98,6 +107,15 @@ func (k Reviews) PrepareCalibration(ctx context.Context, s rv.Scope, c rv.Calibr
 			ids := []string{}
 			for _, v := range a {
 				ids = append(ids, v.ID)
+				if v.Reviewer.Source == "TEST_IDENTITY" {
+					pair.TestLabel = true
+					if c.Protocol.Blind && item.Command.Policy.Ref == "SIMULATED_EXPERT.v1" {
+						pair.Simulated = append(pair.Simulated, v.Decision.Value)
+					}
+				}
+				if c.Protocol.Blind && v.Reviewer.Source != "TEST_IDENTITY" && v.Reviewer.Type == "HUMAN" {
+					pair.Independent = append(pair.Independent, v.Decision.Value)
+				}
 			}
 			if item.Status != "COMPLETED" || !slices.Equal(g.AnnotationIDs, ids) {
 				return snapshot, asset.ErrConflict

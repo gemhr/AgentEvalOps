@@ -38,7 +38,7 @@ func (s *Server) ciBusinessRoutes() {
 		reply, e := s.kernelFor(snapshot.Input()).CreateRun(r.ctx(), r.evaluationScope(), command)
 		return commandReply(reply, e)
 	})
-	s.add("GET", "/results/{id}/business-quality", identity.Read, false, nil, func(r *request) (any, error) {
+	s.add("GET", "/results/{id}/business-quality", identity.PublishDataset, false, nil, func(r *request) (any, error) {
 		result, e := (postgres.ProductReader{Pool: s.Pool}).Result(r.ctx(), r.scope(), r.HTTP.PathValue("id"))
 		if e != nil {
 			return nil, e

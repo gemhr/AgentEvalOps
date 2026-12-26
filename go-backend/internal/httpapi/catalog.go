@@ -116,11 +116,20 @@ func registerCatalog[T any](s *Server, kind string, cap identity.Capability, cre
 		}
 		return v, e
 	})
-	s.add("GET", "/"+kind+"/{id}/versions", identity.Read, false, nil, func(r *request) (any, error) {
+	versionRead := identity.Read
+	if kind == "cases" {
+		versionRead = identity.PublishDataset
+	}
+	s.add("GET", "/"+kind+"/{id}/versions", versionRead, false, nil, func(r *request) (any, error) {
 		resource := kind + ":" + r.HTTP.PathValue("id")
 		after, n, e := r.pagination(resource)
 		if e != nil {
 			return nil, e
+		}
+		if kind == "cases" {
+			if err := s.Identity.Audit(r.ctx(), r.Access, r.ID, "case_versions_read", r.HTTP.PathValue("id")); err != nil {
+				return nil, err
+			}
 		}
 		refs, e := (postgres.ProductReader{Pool: s.Pool}).Versions(r.ctx(), r.scope(), kind, r.HTTP.PathValue("id"), after, n+1)
 		if e != nil {
@@ -142,7 +151,12 @@ func registerCatalog[T any](s *Server, kind string, cap identity.Capability, cre
 		out.Items = items
 		return out, nil
 	})
-	s.add("GET", "/"+kind+"/{id}/versions/{version}", identity.Read, false, nil, func(r *request) (any, error) {
+	s.add("GET", "/"+kind+"/{id}/versions/{version}", versionRead, false, nil, func(r *request) (any, error) {
+		if kind == "cases" {
+			if err := s.Identity.Audit(r.ctx(), r.Access, r.ID, "case_version_read", r.HTTP.PathValue("id")); err != nil {
+				return nil, err
+			}
+		}
 		return version(r.ctx(), r.scope(), asset.Ref{EntityID: r.HTTP.PathValue("id"), Version: r.HTTP.PathValue("version")})
 	})
 }
@@ -152,16 +166,28 @@ func (s *Server) catalogRoutes() {
 	suites := catalog.SuiteService{Store: postgres.Suites{Pool: s.Pool}, References: s.assets()}
 	metrics := metric.MetricDefinitionService{Store: postgres.MetricDefinitions{Pool: s.Pool}}
 	evaluators := metric.EvaluatorDefinitionService{Store: postgres.EvaluatorDefinitions{Pool: s.Pool}, Metrics: postgres.MetricDefinitions{Pool: s.Pool}}
+	s.add("GET", "/cases/{id}/versions/{version}/summary", identity.Read, false, nil, func(r *request) (any, error) {
+		v, err := cases.GetCaseVersion(r.ctx(), r.scope(), pathRef(r))
+		if err != nil {
+			return nil, err
+		}
+		c := v.Content().Body
+		sampling, err := c.Sampling()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ref": v.Ref(), "input_digest": c.Input.Digest(), "tags": append([]string{}, c.Tags...), "risk": sampling.Risk, "source": sampling.Source, "purpose": sampling.Purpose, "category": sampling.Category, "capability": c.Capability, "criticality": c.Criticality}, nil
+	})
 	registerCatalog(s, "cases", identity.PublishDataset, cases.CreateCase, cases.GetCase, cases.PublishCaseVersion, cases.GetCaseVersion)
 	registerCatalog(s, "datasets", identity.PublishDataset, datasets.CreateDataset, datasets.GetDataset, datasets.PublishDatasetVersion, datasets.GetDatasetVersion)
 	s.add("GET", "/datasets/{id}/versions/{version}/holdout-verification", identity.Read, false, nil, func(r *request) (any, error) {
 		return datasets.VerifyHoldoutMetadata(r.ctx(), r.scope(), asset.Ref{EntityID: r.HTTP.PathValue("id"), Version: r.HTTP.PathValue("version")})
 	})
-	s.add("GET", "/datasets/{id}/versions/{version}/development-export", identity.Read, false, nil, func(r *request) (any, error) {
+	s.add("GET", "/datasets/{id}/versions/{version}/development-export", identity.PublishDataset, false, nil, func(r *request) (any, error) {
 		cases, err := datasets.ExportDevelopment(r.ctx(), r.scope(), asset.Ref{EntityID: r.HTTP.PathValue("id"), Version: r.HTTP.PathValue("version")})
 		return map[string]any{"ref": asset.Ref{EntityID: r.HTTP.PathValue("id"), Version: r.HTTP.PathValue("version")}, "cases": cases}, err
 	})
-	s.add("GET", "/datasets/{id}/versions/{version}/exposed-analysis-export", identity.Read, false, nil, func(r *request) (any, error) {
+	s.add("GET", "/datasets/{id}/versions/{version}/exposed-analysis-export", identity.PublishDataset, false, nil, func(r *request) (any, error) {
 		return datasets.ExportExposedAnalysis(r.ctx(), r.scope(), asset.Ref{EntityID: r.HTTP.PathValue("id"), Version: r.HTTP.PathValue("version")})
 	})
 	registerCatalog(s, "suites", identity.Write, suites.CreateSuite, suites.GetSuite, suites.PublishSuiteVersion, suites.GetSuiteVersion)

@@ -119,7 +119,7 @@ func TestCalibrationAgreementCoverageAndEvaluatorRegression(t *testing.T) {
 	snapshot.Pairs[0].Judge.ProviderError = true
 	snapshot.Pairs[0].Judge.InvalidOutput = true
 	snapshot.Pairs[0].Judge.IdentityDrift = true
-	snapshot.Pairs[0].Judge.Decision = "INCONCLUSIVE"
+	snapshot.Pairs[0].Judge.Decision = "SUCCESS" // 身份漂移即使带有成功标签也不得进入分母
 	errorsReport, e := Compute(snapshot)
 	if e != nil || errorsReport.Agreement.ProviderErrors != 1 || errorsReport.Agreement.InvalidOutput != 1 || errorsReport.Agreement.IdentityDrift != 1 || errorsReport.Agreement.PairedDecidable != 3 {
 		t.Fatal("provider/invalid/identity error coverage incorrect", e)

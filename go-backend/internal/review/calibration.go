@@ -1,6 +1,7 @@
 package review
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -23,7 +24,7 @@ type CalibrationCommand struct {
 }
 
 func (c CalibrationCommand) Validate() error {
-	if !asset.ValidID(c.ID) || c.Dataset.Validate() != nil || c.Evaluator.Validate() != nil || c.Schema.Validate() != nil || c.Protocol.Validate() != nil || c.Sampling.Validate() != nil || len(c.Samples) == 0 || len(c.Samples) > 1000 || c.PositiveClass != "" && !Decidable(c.PositiveClass) {
+	if !asset.ValidID(c.ID) || c.Dataset.Validate() != nil || c.Evaluator.Validate() != nil || c.Schema.Validate() != nil || c.Protocol.Validate() != nil || c.Sampling.Validate() != nil || len(c.Samples) == 0 || len(c.Samples) > 1000 || c.PositiveClass != "" && c.PositiveClass != "PASS" && c.PositiveClass != "SUCCESS" {
 		return asset.ErrInvalid
 	}
 	seen := map[string]bool{}
@@ -40,9 +41,15 @@ func (c CalibrationCommand) Validate() error {
 }
 
 type CalibrationPair struct {
-	Case   asset.Ref
-	Golden *GoldenLabel
-	Judge  *Automatic
+	Business    string   `json:",omitempty"`
+	Risk        string   `json:",omitempty"`
+	Group       string   `json:",omitempty"`
+	Simulated   []string `json:",omitempty"`
+	TestLabel   bool     `json:",omitempty"`
+	Independent []string `json:",omitempty"`
+	Case        asset.Ref
+	Golden      *GoldenLabel
+	Judge       *Automatic
 }
 type CalibrationSnapshot struct {
 	ID, ProjectID, Actor, Intent, GoldenSetDigest string
@@ -53,6 +60,13 @@ type CalibrationSnapshot struct {
 	CreatedAt                                     time.Time
 }
 type Agreement struct {
+	IndependentGroups                                                                    int
+	AccuracyWilson95                                                                     *[2]float64
+	Accuracy, FalsePassRate, FalseRejectRate, FalseDiscoveryRate, Kappa, UndecidableRate *float64
+	HumanAgreement                                                                       *float64
+	HumanPairs, HumanMatches                                                             int
+	Missing                                                                              map[string]string
+
 	N, HumanDecidable, JudgeDecidable, PairedDecidable, Matches, Disagreements, MissingHuman, MissingJudge, HumanUndecidable, JudgeUndecidable int
 	AgreementRate, HumanCoverage, JudgeCoverage, PairedCoverage                                                                                *float64
 	// key 为 human→judge；不可判类别另计，不能进入二分类矩阵。
@@ -63,6 +77,8 @@ type Agreement struct {
 	ProviderErrors, InvalidOutput, IdentityDrift             int
 }
 type CalibrationReport struct {
+	Strata                                         map[string]Agreement `json:",omitempty"`
+	TestLabels                                     int                  `json:",omitempty"`
 	ID, ProjectID, SnapshotDigest, GoldenSetDigest string
 	Evaluator, Dataset, Schema                     asset.Ref
 	EvaluatorDigest, DatasetDigest, SchemaDigest   string
@@ -85,19 +101,51 @@ func Compute(s CalibrationSnapshot) (CalibrationReport, error) {
 		return r, e
 	}
 	r.SnapshotDigest = j.Digest()
-	a := Agreement{N: len(s.Pairs), Confusion: map[string]int{}, Undecidable: map[string]int{}}
+	groups := map[string][]CalibrationPair{}
 	for _, p := range s.Pairs {
+		if p.TestLabel {
+			r.TestLabels++
+		}
+		for key, name := range map[string]string{"business": p.Business, "risk": p.Risk} {
+			if name != "" {
+				groups[key+":"+name] = append(groups[key+":"+name], p)
+			}
+		}
+	}
+	r.Strata = map[string]Agreement{}
+	for key, pairs := range groups {
+		a, err := agreement(s, pairs)
+		if err != nil {
+			return r, err
+		}
+		r.Strata[key] = a
+	}
+	r.Agreement, e = agreement(s, s.Pairs)
+	return r, e
+}
+func agreement(s CalibrationSnapshot, pairs []CalibrationPair) (Agreement, error) {
+	a := Agreement{N: len(pairs), Confusion: map[string]int{}, Undecidable: map[string]int{}}
+	for _, p := range pairs {
 		h, v := "", ""
+		if len(p.Independent) == 2 && Decidable(p.Independent[0]) && Decidable(p.Independent[1]) {
+			a.HumanPairs++
+			if p.Independent[0] == p.Independent[1] {
+				a.HumanMatches++
+			}
+		}
 		if p.Golden != nil {
 			h = p.Golden.Decision.Value
 			if p.Golden.Protocol != s.Command.Protocol || p.Golden.Schema != s.Command.Schema {
-				return r, asset.ErrConflict
+				return a, asset.ErrConflict
 			}
 		}
 		if p.Judge != nil {
 			v = p.Judge.Decision
+			if p.Judge.ProviderError || p.Judge.InvalidOutput || p.Judge.IdentityDrift || slices.Contains([]string{"TIMEOUT", "REFUSED", "UNKNOWN"}, v) {
+				v = "INCONCLUSIVE"
+			}
 			if p.Judge.Evaluator != s.Command.Evaluator || p.Judge.EvaluatorDigest != s.EvaluatorDigest {
-				return r, asset.ErrConflict
+				return a, asset.ErrConflict
 			}
 			if p.Judge.ProviderError {
 				a.ProviderErrors++
@@ -109,7 +157,7 @@ func Compute(s CalibrationSnapshot) (CalibrationReport, error) {
 				a.IdentityDrift++
 			}
 			if p.Golden != nil && p.Golden.EvidenceDigest != p.Judge.EvidenceDigest {
-				return r, asset.ErrConflict
+				return a, asset.ErrConflict
 			}
 		}
 		if h == "" {
@@ -140,8 +188,8 @@ func Compute(s CalibrationSnapshot) (CalibrationReport, error) {
 		} else {
 			a.Disagreements++
 		}
-		if r.PositiveClass != "" {
-			hp, jp := h == r.PositiveClass, v == r.PositiveClass
+		if s.Command.PositiveClass != "" {
+			hp, jp := h == s.Command.PositiveClass, v == s.Command.PositiveClass
 			switch {
 			case hp && jp:
 				a.TruePositive++
@@ -158,13 +206,34 @@ func Compute(s CalibrationSnapshot) (CalibrationReport, error) {
 	a.HumanCoverage = Ratio(a.HumanDecidable, a.N)
 	a.JudgeCoverage = Ratio(a.JudgeDecidable, a.N)
 	a.PairedCoverage = Ratio(a.PairedDecidable, a.N)
-	if r.PositiveClass != "" {
+	if s.Command.PositiveClass != "" {
 		a.Precision = Ratio(a.TruePositive, a.TruePositive+a.FalsePositive)
 		a.Recall = Ratio(a.TruePositive, a.TruePositive+a.FalseNegative)
 		a.F1 = Ratio(2*a.TruePositive, 2*a.TruePositive+a.FalsePositive+a.FalseNegative)
 	}
-	r.Agreement = a
-	return r, nil
+	a.finish()
+	groups := map[string]bool{}
+	for _, p := range pairs {
+		if p.Group != "" {
+			groups[p.Group] = true
+		}
+	}
+	a.IndependentGroups = len(groups)
+	if len(groups) == len(pairs) && len(groups) > 1 && a.Accuracy != nil {
+		n := float64(a.PairedDecidable)
+		if n > 1 {
+			p := *a.Accuracy
+			const z = 1.959963984540054
+			center := p + z*z/(2*n)
+			radius := z * math.Sqrt(p*(1-p)/n+z*z/(4*n*n))
+			scale := 1 + z*z/n
+			a.AccuracyWilson95 = &[2]float64{max(0, (center-radius)/scale), min(1, (center+radius)/scale)}
+		}
+	}
+	if a.AccuracyWilson95 == nil {
+		a.Missing["AccuracyWilson95"] = "INSUFFICIENT_INDEPENDENT_PAIRS"
+	}
+	return a, nil
 }
 
 type EvaluatorRegression struct {
@@ -206,7 +275,7 @@ func CompareEvaluators(a, b CalibrationReport) EvaluatorRegression {
 				return r
 			}
 			for _, c := range p.Judge.Calls {
-				if slices.Contains([]string{"", "UNKNOWN"}, c.ActualProvider) || slices.Contains([]string{"", "UNKNOWN"}, c.ActualModel) || slices.Contains([]string{"", "UNKNOWN"}, c.ActualRevision) {
+				if slices.Contains([]string{"", "UNKNOWN"}, c.ActualModel) || c.ActualModel != c.RequestedModel {
 					r.Reason = "PROVIDER_IDENTITY_UNVERIFIABLE"
 					return r
 				}

@@ -72,6 +72,7 @@ func ProductRoleGrants(role string) string {
 	sql += "GRANT SELECT(envelope_id,external_parent_span_id) ON localagent_trace_envelope_sidecars TO " + id + ";"
 	sql += "GRANT SELECT(external_span_id,project_id,external_trace_id) ON localagent_external_span_identity TO " + id + ";"
 	sql += "GRANT UPDATE(id) ON projects,evaluation_runs,evaluation_attempts,evaluation_experiments TO " + id + ";"
+	sql += "GRANT UPDATE(status_reason) ON evaluation_runs TO " + id + ";"
 	sql += "GRANT UPDATE(domain) ON evaluation_writer_control TO " + id + ";"
 	for _, table := range []string{"evaluation_cases", "evaluation_case_versions", "evaluation_datasets", "evaluation_dataset_versions", "evaluation_suites", "evaluation_suite_versions", "evaluation_metric_definitions", "evaluation_metric_definition_versions", "evaluation_evaluator_definitions", "evaluation_evaluator_definition_versions", "evaluation_policies", "evaluation_policy_versions"} {
 		sql += "GRANT INSERT,UPDATE ON " + table + " TO " + id + ";"

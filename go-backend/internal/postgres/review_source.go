@@ -64,11 +64,11 @@ func reviewAutomatic(ref rv.SourceRef, value, category string, prov asset.JSON, 
 		c.Draft = nil
 		c.DraftBytes = nil
 		a.Calls = append(a.Calls, c)
-		if spec.Definition.Kind == "LLM_JUDGE" && (c.ActualProvider == "" || c.ActualProvider == "UNKNOWN" || c.ActualModel == "" || c.ActualModel == "UNKNOWN" || c.ActualRevision == "" || c.ActualRevision == "UNKNOWN" || spec.Definition.Model == nil || c.ActualProvider != spec.Definition.Model.Provider || c.ActualModel != spec.Definition.Model.Model || c.ActualRevision != spec.Definition.Model.Revision) {
+		if spec.Definition.Kind == "LLM_JUDGE" && (c.ActualModel == "" || c.ActualModel == "UNKNOWN" || spec.Definition.Model == nil || c.ActualModel != spec.Definition.Model.Model) {
 			a.IdentityDrift = true
 		}
 	}
-	if spec.Definition.Kind == "LLM_JUDGE" && len(a.Calls) == 0 {
+	if spec.Definition.Kind == "LLM_JUDGE" && len(a.Calls) == 0 && !a.InvalidOutput && !a.ProviderError {
 		a.IdentityDrift = true
 	}
 	if !slices.Contains(m.Definition.Labels, a.Decision) {

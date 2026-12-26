@@ -24,7 +24,7 @@ func (k ProductReader) ResultPage(ctx context.Context, s asset.Scope, run, after
 			return nil, asset.ErrNotFound
 		}
 	}
-	rows, e := k.Pool.Query(ctx, `SELECT to_jsonb(x),decode(x.metadata->>'ValueBytes','base64') FROM evaluation_results x JOIN projects p ON p.id=x.project_id WHERE x.project_id=$1 AND p.org_id=$2 AND ($3::uuid IS NULL OR x.run_id=$3) AND ($4::uuid IS NULL OR x.id>$4) ORDER BY x.id LIMIT $5`, s.ProjectID, s.OrganizationID, nullableID(run), nullableID(after), n)
+	rows, e := k.Pool.Query(ctx, `SELECT to_jsonb(x)||jsonb_build_object('target_kind',r.execution_target_kind),decode(x.metadata->>'ValueBytes','base64') FROM evaluation_results x JOIN evaluation_runs r ON r.id=x.run_id AND r.project_id=x.project_id JOIN projects p ON p.id=x.project_id WHERE x.project_id=$1 AND p.org_id=$2 AND ($3::uuid IS NULL OR x.run_id=$3) AND ($4::uuid IS NULL OR x.id>$4) ORDER BY x.id LIMIT $5`, s.ProjectID, s.OrganizationID, nullableID(run), nullableID(after), n)
 	if e != nil {
 		return nil, e
 	}
@@ -77,7 +77,7 @@ func (k ProductReader) Result(ctx context.Context, s asset.Scope, id string) (ev
 		return v, asset.ErrInvalid
 	}
 	var raw, value []byte
-	e := k.Pool.QueryRow(ctx, `SELECT to_jsonb(x),decode(x.metadata->>'ValueBytes','base64') FROM evaluation_results x JOIN projects p ON p.id=x.project_id WHERE x.project_id=$1 AND p.org_id=$2 AND x.id=$3`, s.ProjectID, s.OrganizationID, id).Scan(&raw, &value)
+	e := k.Pool.QueryRow(ctx, `SELECT to_jsonb(x)||jsonb_build_object('target_kind',r.execution_target_kind),decode(x.metadata->>'ValueBytes','base64') FROM evaluation_results x JOIN evaluation_runs r ON r.id=x.run_id AND r.project_id=x.project_id JOIN projects p ON p.id=x.project_id WHERE x.project_id=$1 AND p.org_id=$2 AND x.id=$3`, s.ProjectID, s.OrganizationID, id).Scan(&raw, &value)
 	if e != nil {
 		return v, dbError(e)
 	}

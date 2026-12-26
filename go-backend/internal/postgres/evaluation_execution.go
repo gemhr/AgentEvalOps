@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,7 @@ type Evaluation struct {
 	Capabilities  ev.EvaluatorExecutionCapability
 	MaxLease      time.Duration
 	WorkspaceOnly bool
+	ReplayOnly    bool
 }
 
 var _ ev.Persistence = Evaluation{}
@@ -400,6 +402,37 @@ func (k Evaluation) CreateRun(ctx context.Context, s ev.Scope, c ev.CreateRun) (
 		return insertRun(ctx, tx, s, snap, c.CommandID, digest, nil, "", metadata)
 	})
 }
+
+// 只登记请求。Run 行锁确定取消和领取的顺序，在途任务仍由原持有者结算。
+func (k Evaluation) CancelPending(ctx context.Context, s ev.Scope, id, command string) (ev.Reply, error) {
+	if !s.Create || !asset.ValidID(command) {
+		return ev.Reply{Code: ev.Rejected}, nil
+	}
+	return k.transact(ctx, s, id, true, func(tx pgx.Tx, r ev.Run, _ string) (ev.Reply, error) {
+		if r.CancellationRequested() {
+			status := "CANCELLATION_REQUESTED"
+			if r.Status == ev.RunUnknown {
+				status = string(r.Status)
+			} else if r.Status.Terminal() {
+				status = "CANCELLED"
+			}
+			return ev.Reply{Code: ev.AlreadyApplied, ID: id, Status: status}, nil
+		}
+		if r.Status.Terminal() {
+			return ev.Reply{}, stop(ev.Rejected, "RUN_SEALED")
+		}
+		var open bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM evaluation_attempts WHERE project_id=$1 AND run_id=$2 AND status<>'TERMINAL') OR EXISTS(SELECT 1 FROM evaluation_evaluator_works WHERE project_id=$1 AND run_id=$2 AND status<>'COMPLETED')`, s.ProjectID, id).Scan(&open)
+		if err != nil {
+			return ev.Reply{}, err
+		}
+		if !open {
+			return ev.Reply{}, stop(ev.Rejected, "RUN_FINISHED")
+		}
+		_, err = tx.Exec(ctx, "UPDATE evaluation_runs SET status_reason=$3 WHERE project_id=$1 AND id=$2", s.ProjectID, id, "cancel:"+command)
+		return ev.Reply{Code: ev.Applied, ID: id, Status: "CANCELLATION_REQUESTED"}, err
+	})
+}
 func (k Evaluation) ClaimExecutionAttempt(ctx context.Context, s ev.Scope, o ev.Owned, owner string, d time.Duration) (ev.Reply, error) {
 	if !s.Execute || !asset.Text(owner) {
 		return ev.Reply{Code: ev.Rejected}, nil
@@ -426,6 +459,31 @@ func (k Evaluation) ClaimExecutionAttempt(ctx context.Context, s ev.Scope, o ev.
 		}
 		if r.Status == ev.RunPending {
 			_, e = tx.Exec(ctx, "UPDATE evaluation_runs SET status='RUNNING',started_at=clock_timestamp() WHERE project_id=$1 AND id=$2", s.ProjectID, r.ID)
+		}
+		if e == nil && (r.CancellationRequested() || strings.HasPrefix(a.TaskRef, "cancel:")) {
+			command := strings.TrimPrefix(a.TaskRef, "cancel:")
+			if r.CancellationRequested() {
+				command = r.StatusReason[7:]
+			}
+			if !asset.ValidID(command) {
+				return ev.Reply{}, stop(ev.IntegrityBlocked, "INVALID_CANCELLATION")
+			}
+			o.Token = token
+			out := ev.Outcome{Kind: ev.Cancelled, RequestID: a.RequestID, Protocol: "cancel-pending.v1", Source: "WORKER", DispatchCertainty: "NOT_DISPATCHED", TerminalCertainty: "NOT_DISPATCHED", ErrorCategory: "CANCELLED_BEFORE_DISPATCH", Reason: "派发前取消"}
+			if err := out.Validate(s.ProjectID, r.ID, a.ID, a.RequestID); err != nil {
+				return ev.Reply{}, err
+			}
+			digest, err := ev.Intent(out)
+			if err != nil {
+				return ev.Reply{}, err
+			}
+			frozen, err := asset.Freeze(out)
+			if err != nil {
+				return ev.Reply{}, err
+			}
+			meta := ev.AttemptMetadata{Receipt: receipt(command, digest, s, o), Observation: out, ObservationBytes: frozen.Bytes()}
+			err = fencedExec(ctx, tx, `UPDATE evaluation_attempts SET status='TERMINAL',finished_at=clock_timestamp(),execution_outcome_kind='CANCELLED',error_category=$4,reason=$5,outcome_metadata=$6 WHERE project_id=$1 AND run_id=$2 AND id=$3`, s, o, s.ProjectID, r.ID, a.ID, out.ErrorCategory, out.Reason, encode(meta))
+			return ev.Reply{Code: ev.NotClaimed, ID: a.ID, Reason: out.ErrorCategory}, err
 		}
 		return ev.Reply{Code: ev.Applied, ID: a.ID, Token: token, Lease: &expiry}, e
 	})

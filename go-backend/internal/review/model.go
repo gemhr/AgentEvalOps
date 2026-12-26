@@ -26,7 +26,12 @@ type Scope struct {
 type Reviewer struct{ ID, Type, Principal, Source string }
 
 func (s Scope) Reviewer() Reviewer {
-	return Reviewer{s.Principal, s.ReviewerType, s.Principal, s.IdentitySource}
+	source := s.IdentitySource
+	switch source {
+	case "CONTROLLED_TEST", "CONTROLLED_DEV_AUTH", "CONTROLLED_TEST_REVIEWER":
+		source = "TEST_IDENTITY"
+	}
+	return Reviewer{s.Principal, s.ReviewerType, s.Principal, source}
 }
 func (s Scope) ValidateReviewer() error {
 	if s.Scope.Validate(false) != nil || (s.ReviewerType != "HUMAN" && s.ReviewerType != "SYSTEM_IMPORT") || !asset.Text(s.IdentitySource) {

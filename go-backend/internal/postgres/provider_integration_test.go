@@ -56,25 +56,25 @@ func g4Assets(t *testing.T, f *kernelFixture, name, endpoint string, target prov
 		cc.ExpectedOutput, _ = asset.Freeze("expected_other")
 	}
 	metricName := "task_success.v1"
-	builtin := 0
+	builtin := "task_success"
 	deterministic := strings.HasPrefix(name, "deterministic") || strings.HasPrefix(name, "rag_")
 	if strings.Contains(name, "groundedness") {
 		metricName = "answer_groundedness.v1"
-		builtin = 7
+		builtin = "answer_groundedness"
 	}
 	if name == "answer_correctness" {
 		metricName = "answer_correctness.v1"
-		builtin = 6
+		builtin = "answer_correctness"
 	}
 	if strings.HasPrefix(name, "rag_") {
-		builtin = 3
+		builtin = "recall@k"
 		metricName = "recall@k.v1"
 		if name == "rag_mrr" {
-			builtin = 4
+			builtin = "mrr"
 			metricName = "mrr.v1"
 		}
 		if name == "rag_ndcg" {
-			builtin = 5
+			builtin = "ndcg"
 			metricName = "ndcg.v1"
 		}
 		cc.Type = catalog.RAG
@@ -88,7 +88,7 @@ func g4Assets(t *testing.T, f *kernelFixture, name, endpoint string, target prov
 	must(err)
 	_, err = datasets.PublishDatasetVersion(ctx, f.s.Scope, asset.Publish[catalog.DatasetContent]{Ref: ds, Body: catalog.DatasetContent{Cases: []asset.Ref{c}}, Source: source})
 	must(err)
-	md := metric.Builtins()[builtin].Definition
+	md := builtinMetric(t, builtin)
 	_, err = metrics.CreateMetricDefinition(ctx, f.s.Scope, asset.Create{ID: m.EntityID, Name: metricName})
 	must(err)
 	_, err = metrics.PublishMetricDefinitionVersion(ctx, f.s.Scope, asset.Publish[metric.Definition]{Ref: m, Body: md, Source: source})
@@ -140,7 +140,7 @@ func g4Assets(t *testing.T, f *kernelFixture, name, endpoint string, target prov
 	f.cmd.Target = ev.Target{ID: provider.LocalAgentTargetID, Kind: "LOCALAGENT_HTTP", Version: provider.LocalAgentVersion, Config: config, TimeoutMilliseconds: 1000}
 }
 func TestG4ControlledHTTPAndDurableJudge(t *testing.T) {
-	names := []string{"task_pass", "task_fail", "local_timeout", "remote_deadline", "judge_timeout_retry", "judge_limit", "missing_groundedness", "wrong_remote_identity", "model_mismatch", "unknown_provider", "invalid_judge", "429_retry", "retry_after_budget", "oversized_judge", "answer_correctness", "groundedness", "deterministic_pass", "deterministic_fail", "rag_recall", "rag_mrr", "rag_ndcg", "compact_receipt"}
+	names := []string{"task_pass", "task_fail", "local_timeout", "remote_deadline", "judge_timeout_retry", "judge_limit", "missing_groundedness", "wrong_remote_identity", "model_mismatch", "unknown_provider", "missing_model", "invalid_judge", "429_retry", "retry_after_budget", "oversized_judge", "answer_correctness", "groundedness", "deterministic_pass", "deterministic_fail", "rag_recall", "rag_mrr", "rag_ndcg", "compact_receipt"}
 	if os.Getenv("G4_REAL_JUDGE_ENDPOINT") != "" {
 		names = append(names, "real_provider")
 	}
@@ -276,6 +276,9 @@ func TestG4ControlledHTTPAndDurableJudge(t *testing.T) {
 				if name == "model_mismatch" {
 					model = "different"
 				}
+				if name == "missing_model" {
+					model = ""
+				}
 				if name != "unknown_provider" {
 					w.Header().Set("X-Provider", "controlled")
 					w.Header().Set("X-Model-Revision", "controlled-v1")
@@ -370,7 +373,7 @@ func TestG4ControlledHTTPAndDurableJudge(t *testing.T) {
 				if v.SourceError == "INVALID_JUDGE_OUTPUT" {
 					t.Fatal("REAL_PROVIDER_E2E_BLOCKED: structured output not validated")
 				}
-				if (call.ActualProvider == "UNKNOWN" || call.ActualRevision == "UNKNOWN") && (v.Verdict != "INCONCLUSIVE" || v.Score != nil) {
+				if (call.ActualModel == "UNKNOWN" || call.ActualModel != call.RequestedModel) && (v.Verdict != "INCONCLUSIVE" || v.Score != nil) {
 					t.Fatal("real unproven identity became quality success")
 				}
 				return
@@ -379,7 +382,7 @@ func TestG4ControlledHTTPAndDurableJudge(t *testing.T) {
 			switch name {
 			case "task_fail", "deterministic_fail":
 				want = "FAIL"
-			case "missing_groundedness", "model_mismatch", "unknown_provider":
+			case "missing_groundedness", "model_mismatch", "missing_model":
 				want = "INCONCLUSIVE"
 			case "judge_limit", "invalid_judge", "retry_after_budget", "oversized_judge":
 				want = "ERROR"

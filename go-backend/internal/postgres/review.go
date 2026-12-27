@@ -111,6 +111,25 @@ func (k Reviews) EnqueueReview(ctx context.Context, s rv.Scope, c rv.Enqueue) (r
 		if e != nil {
 			return e
 		}
+		if c.Policy.Ref == "DAILY_REGRESSION.v1" {
+			o, err := readObservation(ctx, tx, s.Scope.Scope, source.ObservationID)
+			if err != nil || o.Source != RunSource {
+				return asset.ErrInvalid
+			}
+			if c.Source.Type == "ONLINE_RESULT" {
+				// 任务成功率的审核标签是 FAILURE，准入依据为原线上判分 FAIL。
+				var verdict string
+				err := tx.QueryRow(ctx, `SELECT `+onlineVerdictSQL+`
+                    FROM evaluation_online_results r JOIN evaluation_online_works w ON w.project_id=r.project_id AND w.id=r.work_id
+                    WHERE r.project_id=$1 AND r.id=$2 AND w.observation_id=$3`, s.ProjectID, c.Source.ResultID, o.Ref.ID).Scan(&verdict)
+				if err != nil {
+					return dbError(err)
+				}
+				if o.BodyAvailability != "AVAILABLE" || verdict != "FAIL" {
+					return asset.ErrInvalid
+				}
+			}
+		}
 		saved = rv.Item{ID: c.ID, ProjectID: s.ProjectID, Command: c, Source: source, Schema: schema.Content().Body, SchemaDigest: schema.ContentDigest(), Status: "PENDING"}
 		var offline, online, observation, gate *string
 		switch c.Source.Type {

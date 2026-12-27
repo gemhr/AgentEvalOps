@@ -193,11 +193,37 @@ func (k Online) materialize(ctx context.Context, tx pgx.Tx, s ob.Scope, ref asse
 	}
 	eligible := ob.Match(v.Body, o) && (backfill || !o.Created.Before(v.PublishedAt))
 	selection := ob.Sample(s.ProjectID, ref, o.TraceID, v.Body.Sampling, eligible)
+	if eligible && o.Source == RunSource {
+		// 不更改已经冻结的 NOT_SAMPLED。晚到反馈作为独立观察触发定向补评。
+		var run RunObservation
+		if err := o.Envelope.Decode(&run); err != nil {
+			return ev.Reply{}, err
+		}
+		if len(run.Reasons) > 0 {
+			selection.Sampled = true
+		}
+		if selection.Sampled {
+			// 项目额度行已锁定，跨规则和反馈复用相同判分证据及口径的工作。
+			pending := []ob.Binding{}
+			for _, b := range v.Body.Bindings {
+				done, err := sampledRun(ctx, tx, o, b)
+				if err != nil {
+					return ev.Reply{}, err
+				}
+				if !done {
+					pending = append(pending, b)
+				}
+			}
+			v.Body.Bindings = pending
+		}
+	}
 	outcome := "INELIGIBLE"
 	if eligible {
 		outcome = "NOT_SAMPLED"
 	}
-	if selection.Sampled {
+	if selection.Sampled && len(v.Body.Bindings) == 0 {
+		outcome = "ALREADY_SAMPLED"
+	} else if selection.Sampled {
 		outcome = "MATERIALIZED"
 		for _, entry := range []struct {
 			b ob.Budget
@@ -376,4 +402,67 @@ func (k Online) ContinueBackfill(ctx context.Context, s ob.Scope, id string, bat
 		slog.Info("backfill_completed", "event", "backfill_completed", "backfill_id", id)
 	}
 	return result, e
+}
+
+// 与实际判分共用证据提取。观察 ID、触发原因和采样策略不参与判分。
+func runScoreDigest(o ob.Observation, b ob.Binding, missing bool) (string, error) {
+	var run RunObservation
+	if err := o.Envelope.Decode(&run); err != nil {
+		return "", err
+	}
+	// 仅当新观察缺证时，按同一执行目标与判分口径比较，完整证据可覆盖缺证，反向不成立。
+	if missing {
+		o.Metadata = asset.JSON{}
+		o.Evidence = nil
+		o.BodyAvailability = "MISSING"
+	}
+	input, state, err := ob.EvidenceState(o, b)
+	if err != nil {
+		return "", err
+	}
+	frozen, err := asset.Freeze([]any{run.Tenant, run.Space, run.Asset, run.Version, o.Status, o.BodyAvailability,
+		input, state, b.Evaluator.Identity.Ref, b.Evaluator.Applicability, b.Metric.Identity.Ref})
+	if err != nil {
+		return "", err
+	}
+	return frozen.Digest(), nil
+}
+
+func sampledRun(ctx context.Context, tx pgx.Tx, o ob.Observation, b ob.Binding) (bool, error) {
+	missing := o.BodyAvailability == "MISSING"
+	want, err := runScoreDigest(o, b, missing)
+	if err != nil {
+		return false, err
+	}
+	ref := b.Evaluator.Identity.Ref
+	rows, err := tx.Query(ctx, `SELECT o.observation_bytes,w.binding_bytes FROM evaluation_online_works w
+        JOIN evaluation_observations o ON o.project_id=w.project_id AND o.id=w.observation_id
+        WHERE w.project_id=$1 AND o.source=$2 AND o.trace_id=$3 AND w.evaluator_id=$4 AND w.evaluator_version=$5`,
+		o.Ref.ProjectID, RunSource, o.TraceID, ref.EntityID, ref.Version)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw, binding []byte
+		var prev ob.Observation
+		var spec ob.Binding
+		if err = rows.Scan(&raw, &binding); err != nil {
+			return false, err
+		}
+		if err = json.Unmarshal(raw, &prev); err != nil {
+			return false, err
+		}
+		if err = json.Unmarshal(binding, &spec); err != nil {
+			return false, err
+		}
+		got, err := runScoreDigest(prev, spec, missing)
+		if err != nil {
+			return false, err
+		}
+		if got == want {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }

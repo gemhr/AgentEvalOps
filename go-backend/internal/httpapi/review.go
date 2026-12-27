@@ -118,7 +118,8 @@ func (s *Server) reviewRoutes() {
 		if e := r.decode(&d); e != nil {
 			return nil, e
 		}
-		if r.Access.Principal.AuthMethod == "AGENTCORE_WORKSPACE" && (d.Policy.Reviews != 2 || !d.Policy.Protocol.Blind || d.Policy.Protocol.CandidateIdentityShown || d.Policy.Protocol.BaselineIdentityShown) {
+		daily := d.Policy.Ref == "DAILY_REGRESSION.v1" && d.Kind == "TASK_SUCCESS" && d.Policy.Reviews == 1 && d.Policy.Protocol == (rv.Protocol{JudgeShown: true}) && r.reviewScope().Feedback && (d.Source.Type == "FAILURE_CANDIDATE" && d.Source.CandidateSource == "WORKSPACE_RUN" || d.Source.Type == "ONLINE_RESULT")
+		if r.Access.Principal.AuthMethod == "AGENTCORE_WORKSPACE" && !daily && (d.Policy.Reviews != 2 || !d.Policy.Protocol.Blind || d.Policy.Protocol.CandidateIdentityShown || d.Policy.Protocol.BaselineIdentityShown) {
 			return nil, asset.ErrInvalid
 		}
 		v, e := reviews.EnqueueReview(r.ctx(), r.reviewScope(), rv.Enqueue{ID: r.CommandID, Source: d.Source.domain(), Schema: d.Schema, Kind: d.Kind, Policy: d.Policy, Reason: d.Reason, Priority: d.Priority, Criticality: d.Criticality})

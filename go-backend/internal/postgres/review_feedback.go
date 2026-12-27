@@ -250,6 +250,42 @@ func (k Reviews) BuildDatasetRevisionFromReviewedCases(ctx context.Context, s rv
 		if err = checkBusinessFeedback(ctx, k.Pool, s.Scope.Scope, item); err != nil {
 			return result, err
 		}
+		if item.Command.Policy.Ref == "DAILY_REGRESSION.v1" {
+			if len(draftIDs) != 1 {
+				return result, asset.ErrInvalid
+			}
+			// 既有无 sampling 的受控集合只能派生新版，保留原引用，不重标校准或盲测数据。
+			cases := catalog.CaseService{Store: Cases{Pool: k.Pool}}
+			for i, ref := range refs {
+				v, err := cases.GetCaseVersion(ctx, s.Scope.Scope, ref)
+				if err != nil {
+					return result, err
+				}
+				body := v.Content().Body
+				sample, err := body.Sampling()
+				if err != nil || (sample.Purpose != "" && sample.Purpose != "REGRESSION") {
+					return result, asset.ErrConflict
+				}
+				if sample.Purpose != "" {
+					continue
+				}
+				var meta map[string]any
+				if body.Metadata.Decode(&meta) != nil || meta == nil || body.Capability != "answer" || body.Type != "AGENT_TASK" {
+					return result, asset.ErrConflict
+				}
+				origin := ref.EntityID + "@" + ref.Version
+				meta["sampling"] = catalog.Sampling{Purpose: "REGRESSION", Category: "CHALLENGE", Source: "release-base", Event: origin, Group: origin, Evidence: v.ContentDigest(), Business: "AGENT_TASK", Risk: "NORMAL", License: "PROJECT_ONLY", Answer: ref.Version, Sanitized: true, Exposure: []string{"RELEASE"}}
+				body.Metadata, err = asset.Freeze(meta)
+				if err != nil {
+					return result, err
+				}
+				refs[i].Version = "reg-" + reviewHash(ref)[:20]
+				_, err = cases.PublishCaseVersion(ctx, s.Scope.Scope, asset.Publish[catalog.CaseContent]{Ref: refs[i], Body: body, Source: asset.Source{Kind: "RELEASE_BASE", Ref: origin, Principal: s.Principal, Metadata: body.Metadata}})
+				if err != nil {
+					return result, err
+				}
+			}
+		}
 		seen[draft.Case.EntityID] = true
 		refs = append(refs, draft.Case)
 	}

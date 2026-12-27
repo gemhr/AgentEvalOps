@@ -9,6 +9,10 @@ import (
 	"agentevalops/go-backend/internal/experiment"
 	"agentevalops/go-backend/internal/identity"
 	"agentevalops/go-backend/internal/provider"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 
 	ob "agentevalops/go-backend/internal/observation"
 	"agentevalops/go-backend/internal/postgres"
@@ -283,6 +287,21 @@ func (s *Server) productRoutes() {
 		}
 		return experimentProjection(v.Experiment, v.Status, runs), e
 	})
+	s.add("POST", "/release-gates", identity.RunGate, true, decision.ReleaseRequest{}, func(r *request) (any, error) {
+		var d decision.ReleaseRequest
+		if err := r.decode(&d); err != nil {
+			return nil, err
+		}
+		if r.Access.Principal.AuthMethod != "AGENTCORE_WORKSPACE" {
+			return nil, asset.ErrForbidden
+		}
+		scope := r.evaluationScope()
+		scope.Create = true
+		return decisions.CreateRelease(r.ctx(), scope, r.CommandID, d)
+	})
+	s.add("GET", "/release-gates/{id}", identity.Read, false, nil, func(r *request) (any, error) {
+		return decisions.Release(r.ctx(), r.scope(), r.HTTP.PathValue("id"))
+	})
 	s.add("POST", "/gates", identity.RunGate, true, gateRequest{}, func(r *request) (any, error) {
 		var d gateRequest
 		if e := r.decode(&d); e != nil {
@@ -306,6 +325,24 @@ func (s *Server) productRoutes() {
 	})
 	s.add("GET", "/gates/{id}/metrics/{metric}/{version}", identity.Read, false, nil, func(r *request) (any, error) {
 		return decisions.GetMetricComparison(r.ctx(), r.scope(), r.HTTP.PathValue("id"), asset.Ref{EntityID: r.HTTP.PathValue("metric"), Version: r.HTTP.PathValue("version")})
+	})
+	s.add("POST", "/quality-runs", identity.Write, true, postgres.RunObservation{}, func(r *request) (any, error) {
+		mac := hmac.New(sha256.New, s.WorkspaceKey)
+		mac.Write([]byte(r.scope().ProjectID + ":"))
+		mac.Write(r.Raw)
+		if r.Access.Principal.Type != "MACHINE" || len(s.WorkspaceKey) < 32 || !hmac.Equal([]byte(hex.EncodeToString(mac.Sum(nil))), []byte(r.HTTP.Header.Get("X-Run-Seal"))) {
+			return nil, asset.ErrForbidden
+		}
+		var d postgres.RunObservation
+		if err := r.decode(&d); err != nil {
+			return nil, err
+		}
+		scope := r.onlineScope()
+		scope.Ingest = true
+		return commandReply(online.RecordRun(r.ctx(), scope, d))
+	})
+	s.add("GET", "/quality-runs/{ids}", identity.Read, false, nil, func(r *request) (any, error) {
+		return online.Quality(r.ctx(), r.scope(), strings.Split(r.HTTP.PathValue("ids"), ","))
 	})
 	s.add("POST", "/rules", identity.ManagePolicy, true, createLogicalRequest{}, func(r *request) (any, error) {
 		var d createLogicalRequest

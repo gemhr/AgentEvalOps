@@ -339,6 +339,12 @@ type Draft struct {
 }
 
 func (d Draft) Ready(item Item) error {
+	if item.Command.Policy.Ref == "DAILY_REGRESSION.v1" {
+		sample, err := d.Body.Sampling()
+		if err != nil || sample.Purpose != "REGRESSION" || len(sample.Exposure) == 0 || d.Policy != item.Command.Policy.Ref {
+			return asset.ErrInvalid
+		}
+	}
 	if item.Status != "COMPLETED" || !slices.Contains([]string{"APPROVED", "REDACTED"}, d.Sanitization) || !asset.Text(d.Policy) || !asset.ContentText(d.Reason) || d.Body.Validate() != nil || d.Body.Input.String() == "null" || d.Case.Validate() != nil {
 		return asset.ErrInvalid
 	}

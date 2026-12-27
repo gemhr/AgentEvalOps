@@ -77,7 +77,7 @@ func ProductRoleGrants(role string) string {
 	for _, table := range []string{"evaluation_cases", "evaluation_case_versions", "evaluation_datasets", "evaluation_dataset_versions", "evaluation_suites", "evaluation_suite_versions", "evaluation_metric_definitions", "evaluation_metric_definition_versions", "evaluation_evaluator_definitions", "evaluation_evaluator_definition_versions", "evaluation_policies", "evaluation_policy_versions"} {
 		sql += "GRANT INSERT,UPDATE ON " + table + " TO " + id + ";"
 	}
-	for _, table := range []string{"evaluation_dataset_cases", "evaluation_suite_cases", "evaluation_suite_metrics", "evaluation_suite_evaluators", "evaluation_suite_evaluator_metrics", "evaluation_evaluator_metrics", "evaluation_runs", "evaluation_attempts", "evaluation_experiments", "evaluation_comparisons", "evaluation_gate_receipts", "evaluation_case_comparisons", "evaluation_human_annotations", "evaluation_adjudications", "evaluation_golden_labels", "evaluation_calibration_snapshots", "evaluation_calibration_reports", "evaluation_reviewed_case_drafts", "evaluation_review_case_publications", "evaluation_gate_exception_reviews", "product_api_audit"} {
+	for _, table := range []string{"evaluation_observations", "evaluation_dataset_cases", "evaluation_suite_cases", "evaluation_suite_metrics", "evaluation_suite_evaluators", "evaluation_suite_evaluator_metrics", "evaluation_evaluator_metrics", "evaluation_runs", "evaluation_attempts", "evaluation_experiments", "evaluation_comparisons", "evaluation_gate_receipts", "evaluation_case_comparisons", "evaluation_human_annotations", "evaluation_adjudications", "evaluation_golden_labels", "evaluation_calibration_snapshots", "evaluation_calibration_reports", "evaluation_reviewed_case_drafts", "evaluation_review_case_publications", "evaluation_gate_exception_reviews", "product_api_audit"} {
 		sql += "GRANT INSERT ON " + table + " TO " + id + ";"
 	}
 	for _, table := range []string{"evaluation_experiment_runs", "evaluation_online_rules", "evaluation_online_rule_versions", "evaluation_online_bindings", "evaluation_online_project_limits", "evaluation_online_rule_usage", "evaluation_online_backfills", "evaluation_review_items", "evaluation_review_slots", "product_api_credentials", "product_api_commands"} {
@@ -87,7 +87,7 @@ func ProductRoleGrants(role string) string {
 		sql += "GRANT INSERT ON " + table + " TO " + id + ";"
 	}
 	// Stage12 的离线授权仍可使用；WP07 新表仅在已经执行 migration 时授权。
-	for _, table := range []string{"evaluation_stage13_gt_reviews", "evaluation_stage13_feedback", "evaluation_business_feedback"} {
+	for _, table := range []string{"evaluation_stage13_gt_reviews", "evaluation_stage13_feedback", "evaluation_business_feedback", "evaluation_release_receipts"} {
 		sql += "DO $$ BEGIN IF to_regclass('" + table + "') IS NOT NULL THEN GRANT SELECT,INSERT ON " + table + " TO " + id + "; END IF; END $$;"
 	}
 	return sql

@@ -365,9 +365,15 @@ func TestG5ControlledOnlineAndBudget(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		var data struct {
-			Untrusted struct{ EvidenceRefs []string } `json:"untrusted_candidate_data"`
+			Untrusted struct {
+				EvidenceRefs []string `json:"evidence_refs"`
+			} `json:"untrusted_candidate_data"`
 		}
-		_ = json.Unmarshal([]byte(req.Messages[1].Content), &data)
+		if len(req.Messages) < 2 || json.Unmarshal([]byte(req.Messages[1].Content), &data) != nil || len(data.Untrusted.EvidenceRefs) == 0 {
+			t.Error("missing judge evidence_refs")
+			http.Error(w, "invalid judge request", 400)
+			return
+		}
 		output := map[string]any{"schema_version": agentquality.JudgeSchema, "verdict": "FAIL", "score": 0.0, "reason": "controlled fail", "evidence_refs": data.Untrusted.EvidenceRefs, "confidence": 0.9, "task_success": nil}
 		encoded, _ := json.Marshal(output)
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "controlled", "id": "response-1", "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"content": string(encoded)}}}, "usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}})
@@ -748,4 +754,135 @@ func TestG5OnlineWorkerProcesses(t *testing.T) {
 		}
 	}
 	t.Log(fmt.Sprintf("O01-O05 independent worker processes PASS; provider calls=%d", calls.Load()))
+}
+
+func TestG5RunEvidenceAdmission(t *testing.T) {
+	f := g5(t)
+	ctx := context.Background()
+	live := func(r *ob.Rule) { r.Source = postgres.RunSource; r.Trust = "NORMAL_OBSERVATION" }
+	a, _ := f.rule(t, live)
+	b, _ := f.rule(t, live)
+	skip, _ := f.rule(t, func(r *ob.Rule) { live(r); r.Sampling.Policy = "HASH_PERCENTAGE"; r.Sampling.BasisPoints = 0 })
+	x := postgres.RunObservation{Run: asset.NewID(), Space: asset.NewID(), Tenant: "team", Version: asset.NewID(), Asset: asset.NewID(), Role: "STABLE", Completed: time.Now().UTC(), Status: "SUCCEEDED", Input: "signal", Answer: "yes", Criteria: "positive"}
+	record := func() string {
+		x.ID = asset.NewID()
+		r, err := f.online.RecordRun(ctx, f.s5, x)
+		reply(t, r, err, ev.Applied)
+		return x.ID
+	}
+	admit := func(ref asset.Ref, id string) {
+		r, err := f.online.Materialize(ctx, f.s5, ref, id, false)
+		if err != nil || r.Code != ev.Applied {
+			t.Errorf("materialize %v %v", r, err)
+		}
+	}
+	check := func(want int, expected string) {
+		var count int
+		var outcomes string
+		err := f.k.Pool.QueryRow(ctx, `SELECT count(w.id),string_agg(a.outcome,',' ORDER BY a.outcome)
+    FROM evaluation_observations o JOIN evaluation_online_admissions a ON a.observation_id=o.id
+    LEFT JOIN evaluation_online_works w ON w.observation_id=o.id AND w.rule_id=a.rule_id WHERE o.trace_id=$1`, x.Run).Scan(&count, &outcomes)
+		t.Log(x.Run, count, outcomes)
+		if err != nil || count != want || outcomes != expected {
+			t.Fatal(want, expected, err)
+		}
+	}
+	admit(skip, record())
+	// 同一请求经 JSON 对象重排后重放，不新增观察。
+	raw, err := json.Marshal(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err = json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	ordered, err := json.Marshal(fields)
+	var replay postgres.RunObservation
+	if err != nil || bytes.Equal(raw, ordered) || json.Unmarshal(ordered, &replay) != nil {
+		t.Fatal("replay encoding")
+	}
+	again, err := f.online.RecordRun(ctx, f.s5, replay)
+	reply(t, again, err, ev.Applied)
+	x.Reasons = []string{"NEGATIVE_FEEDBACK"}
+	admit(skip, record())
+	admit(b, x.ID)
+	check(1, "ALREADY_SAMPLED,MATERIALIZED,NOT_SAMPLED")
+	x.Run = asset.NewID()
+	x.Reasons = nil
+	admit(a, record())
+	x.Reasons = []string{"CANARY_ANOMALY", "NEGATIVE_FEEDBACK"}
+	admit(b, record())
+	check(1, "ALREADY_SAMPLED,MATERIALIZED")
+	x.Run = asset.NewID()
+	x.Criteria = ""
+	x.Reasons = []string{"EVIDENCE_MISSING"}
+	admit(a, record())
+	x.Criteria = "positive"
+	x.Reasons = nil
+	first := record()
+	x.Reasons = []string{"NEGATIVE_FEEDBACK"}
+	second := record()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); admit(a, first) }()
+	go func() { defer wg.Done(); admit(b, second) }()
+	wg.Wait()
+	check(2, "ALREADY_SAMPLED,MATERIALIZED,MATERIALIZED")
+	// 完整证据先到，之后原缺证观察只能保留准入历史。
+	saved := x
+	x.Run = asset.NewID()
+	admit(a, record())
+	x.Input = ""
+	x.Answer = ""
+	x.Criteria = ""
+	x.Reasons = []string{"EVIDENCE_MISSING"}
+	admit(b, record())
+	check(1, "ALREADY_SAMPLED,MATERIALIZED")
+	page, err := f.online.Quality(ctx, f.s5.Scope, []string{x.Run, asset.NewID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := page.(map[string]any)
+	rows := data["items"].([]postgres.QualityResult)
+	if len(rows) != 2 || !rows[0].Complete || !rows[0].Required || rows[1].Complete || rows[0].Ordinal >= rows[1].Ordinal || len(data["unobserved"].([]string)) != 1 {
+		t.Fatal("quality projection")
+	}
+	x = saved
+	x.Answer = "no"
+	r, err := f.online.RecordRun(ctx, f.s5, x)
+	reply(t, r, err, ev.Conflict)
+	admit(a, record())
+	x.Criteria = "negative"
+	admit(b, record())
+	updated := f.binding
+	updated.Evaluator.Identity.Ref.Version = "g5-v2"
+	v, err := (postgres.EvaluatorDefinitions{Pool: f.k.Pool}).PublishEvaluatorDefinitionVersion(ctx, f.s5.Scope, asset.Publish[metric.EvaluatorDefinition]{Ref: updated.Evaluator.Identity.Ref, Body: updated.Evaluator.Definition, Source: asset.Source{Kind: "TEST", Ref: "G5_CONTROLLED", Principal: f.s5.Principal}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated.Evaluator.Identity.ContentDigest = v.ContentDigest()
+	next, _ := f.rule(t, func(r *ob.Rule) { live(r); r.Bindings = []ob.Binding{updated} })
+	admit(next, record())
+	check(5, "ALREADY_SAMPLED,MATERIALIZED,MATERIALIZED,MATERIALIZED,MATERIALIZED,MATERIALIZED")
+	limited, _ := f.rule(t, func(r *ob.Rule) { live(r); r.Budget.MaxWorks = 0 })
+	x.Criteria = "changed again"
+	admit(limited, record())
+	check(5, "ALREADY_SAMPLED,MATERIALIZED,MATERIALIZED,MATERIALIZED,MATERIALIZED,MATERIALIZED,SKIPPED_BUDGET")
+}
+
+func TestG5JudgeRejectsMissingAndUnknownReferences(t *testing.T) {
+	for _, refs := range [][]string{nil, {}, {"unknown"}} {
+		output := map[string]any{"schema_version": agentquality.JudgeSchema, "verdict": "FAIL", "score": 0.0, "reason": "controlled fail", "confidence": 0.9, "task_success": nil}
+		if refs != nil {
+			output["evidence_refs"] = refs
+		}
+		raw, err := json.Marshal(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = provider.ParseJudgeOutput(raw, "answer_correctness.v1", []string{"answer"}); err == nil {
+			t.Fatalf("invalid evidence references accepted: %v", refs)
+		}
+	}
 }

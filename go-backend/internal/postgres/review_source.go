@@ -183,6 +183,11 @@ func resolveReviewSource(ctx context.Context, tx pgx.Tx, s asset.Scope, ref rv.S
 				_ = result.Binding.Evaluator.Definition.Config.Decode(&cfg)
 				_ = cfg["metric"].Decode(&name)
 				classification = ob.Classify(result.Value, name)
+			case "WORKSPACE_RUN":
+				var run RunObservation
+				if o.Source == RunSource && o.Envelope.Decode(&run) == nil && run.Run == o.TraceID && slices.Contains(run.Reasons, ref.Classification) {
+					classification = ref.Classification
+				}
 			case "OBSERVATION_RUNTIME_STATUS":
 				if o.Status != "OK" {
 					classification = "OBSERVED_RUNTIME_ERROR"

@@ -46,6 +46,9 @@ func NewWorkspaceTarget(config LocalAgentConfig) (*WorkspaceTarget, error) {
 func (t *WorkspaceTarget) Close() { t.client.CloseIdleConnections() }
 
 type workspaceResult struct {
+	Asset       asset.JSON `json:"asset,omitempty"`
+	Frame       string     `json:"frame,omitempty"`
+	Loads       asset.JSON `json:"loads,omitempty"`
 	Status      string     `json:"status"`
 	Run         string     `json:"run_id"`
 	Trace       string     `json:"trace_id"`
@@ -120,6 +123,9 @@ func (t *WorkspaceTarget) Execute(parent context.Context, s ev.Scope, q ev.Reque
 					out.Reason = "AgentCore 确认此 Run 已失败或取消"
 					return out, nil
 				case "SUCCEEDED":
+					if requested, ok := config["asset"]; ok && (wire.Frame == "" || wire.PlatformRun != q.AttemptID || wire.Asset.Digest() != requested.Digest()) {
+						return out, nil
+					}
 					if wire.Answer == nil || len(*wire.Answer) > 65536 || wire.Trace == "" ||
 						wire.Digest != fmt.Sprintf("%x", sha256.Sum256([]byte(*wire.Answer))) {
 						return out, nil
@@ -134,7 +140,8 @@ func (t *WorkspaceTarget) Execute(parent context.Context, s ev.Scope, q ev.Reque
 						"content_sha256": wire.Digest, "content": *wire.Answer})
 					trace, _ := asset.Freeze(map[string]any{"agentcore_run_id": wire.PlatformRun, "trace_id": wire.Trace,
 						"workflow_run_id": wire.WorkflowRun, "runtime_revision": runtimeRevision,
-						"artifact_digest": wire.Digest, "models": wire.Models, "tools": wire.Tools})
+						"artifact_digest": wire.Digest, "models": wire.Models, "tools": wire.Tools,
+						"asset": wire.Asset, "frame": wire.Frame, "loads": wire.Loads})
 					artifact := binding(s, q, finalID, "artifact.v1", answer)
 					out.Artifact = &artifact
 					out.Evidence = []ev.Binding{binding(s, q, finalID, "final-answer-evidence.v1", receipt),

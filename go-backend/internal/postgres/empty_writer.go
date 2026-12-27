@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const EmptyWriterHead = "c17a00100001"
+const EmptyWriterHead = "c18a00100001"
 
 // EmptyWriterIdentity 由独立 operator 工件绑定；运行角色没有初始化权限。
 type EmptyWriterIdentity struct {
